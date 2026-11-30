@@ -19,6 +19,7 @@ Choose specific pull requests, preview a dry run, and adjust review options befo
 - Browse repositories under Documents, including nested project folders.
 - Add project cards, drag them into your preferred order, or use keyboard-accessible move buttons.
 - Start Listen and Review directly from a card.
+- Review pull requests that already merged and record what is still wrong as follow-ups, with Spar 0.4.40 or newer.
 - Filter cards by All projects, Active, Working, or Needs attention. Active includes listeners. Working shows only projects running another command.
 - See how many follow-ups wait in a project's `.spar/followups.md`, counted the way `spar followup` counts them. The card shows nothing when the queue is empty. Click the count to open Follow up.
 - Click a card's folder path to open the project in Finder on macOS. Click its branch to open that branch on GitHub when the project's `origin` remote is on github.com.
@@ -40,6 +41,7 @@ The server uses one small TOML parser dependency. There are no external fonts, a
 - Node.js 22 or newer, Git, and Spar on your PATH.
 - Spar 0.4.25 or newer for the Code command. Upgrade Spar after that release is published.
 - Spar 0.4.33 or newer for Listen to run `spar run` on issues assigned to you.
+- Spar 0.4.40 or newer for Review's merged option.
 - Spar's normal prerequisites, including GitHub CLI authentication and the tools selected in each project's `spar.toml`.
 
 ## Start
@@ -55,7 +57,7 @@ Open **http://127.0.0.1:4177**. No build step is needed. Run `npm ci` after pull
 
 Choose **Add project**, browse to a Git repository, and add it. A repository without `spar.toml` gets an **Initialize** button. Initialization preserves existing configuration.
 
-**Listen** runs `spar listen`. With Spar 0.4.33 or newer, an issue assigned to you while it listens, by someone else or by yourself, gets `spar run`: triage, then implementation and review, or the pull request already open for it is continued. Set `on_assigned_issue = "ignore"` under `[listen]` in the project's `spar.toml` to turn that off. **Review** runs `spar review`, which reviews open PRs and posts findings. Use the three-dot command button for specific targets or a dry run. Commands run in the chosen repository and honor its existing Spar configuration.
+**Listen** runs `spar listen`. With Spar 0.4.33 or newer, an issue assigned to you while it listens, by someone else or by yourself, gets `spar run`: triage, then implementation and review, or the pull request already open for it is continued. Set `on_assigned_issue = "ignore"` under `[listen]` in the project's `spar.toml` to turn that off. **Review** runs `spar review`, which reviews open PRs and posts findings. Use the three-dot command button for specific targets or a dry run. Check **Review merged pull requests and record what is still wrong** there to run `spar review --merged` instead: it reads each merged PR against its base branch as it is now, posts nothing on the PR, and records what is still wrong the way the project's `followups` setting says. With the default `followups = "local"` that is `.spar/followups.md`, so the card's follow-up count shows what it found. Leave the targets blank to take the most recently merged PRs not yet reviewed this way. A dry run prints what it would record and records nothing. Commands run in the chosen repository and honor its existing Spar configuration.
 
 Only one command can run per project at a time. Different projects can run simultaneously. This prevents commands from competing over Spar's shared state and worktrees.
 

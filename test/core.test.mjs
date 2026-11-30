@@ -17,6 +17,15 @@ test('command arguments are validated and never interpreted by a shell', () => {
   assert.throws(() => buildArgs('brainstorm', { topic: '--file-issues' }));
   assert.throws(() => buildArgs('followup', { flags: { 'file-only': true, 'screen-only': true } }));
 });
+test('review can read merged pull requests, but not with the flags that shape a posted review', () => {
+  assert.deepEqual(buildArgs('review', { targets: '240', flags: { merged: true } }), ['review', '240', '--merged']);
+  assert.deepEqual(buildArgs('review', { dryRun: true, flags: { merged: true, 'max-rounds': '2' }, limit: 5 }), ['review', '--dry-run', '--merged', '--max-rounds', '2', '--limit', '5']);
+  for (const flag of ['verdict', 'recheck']) {
+    assert.throws(() => buildArgs('review', { flags: { merged: true, [flag]: true } }), /choose merged or a verdict or recheck/);
+  }
+  assert.throws(() => buildArgs('review', { flags: { merged: 'true' } }));
+  assert.throws(() => buildArgs('checkin', { flags: { merged: true } }));
+});
 test('canonical project paths cannot escape the configured root', t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-path-')); t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const root = path.join(temp, 'root'); fs.mkdirSync(root); fs.mkdirSync(path.join(root, 'project')); fs.mkdirSync(path.join(temp, 'outside'));

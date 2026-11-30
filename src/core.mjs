@@ -9,7 +9,7 @@ const AGENT = ['first', 'base', 'instructions'];
 const LOOP = ['keep-worktrees', 'retriage', 'close-skipped', 'no-close-skipped'];
 export const COMMANDS = {
   listen: { label: 'Listen', description: 'Watch GitHub activity and act on review requests, mentions, and issues assigned to you.', numbers: true, dryRun: true, flags: ['once'], valueFlags: ['since', 'min-number', ...AGENT] },
-  review: { label: 'Review', description: 'Review open pull requests and post findings. Leave targets blank for all open PRs.', numbers: true, dryRun: true, flags: ['verdict', 'recheck'], valueFlags: ['max-rounds', 'min-number', ...AGENT] },
+  review: { label: 'Review', description: 'Review open pull requests and post findings. Leave targets blank for all open PRs. With Merged, review pull requests that already merged and record what is still wrong as follow-ups; blank targets take the most recently merged not yet reviewed. Merged requires Spar 0.4.40 or newer.', numbers: true, dryRun: true, flags: ['merged', 'verdict', 'recheck'], valueFlags: ['max-rounds', 'min-number', ...AGENT] },
   checkin: { label: 'Check in', description: 'Answer PR comments and apply agreed changes.', numbers: true, dryRun: true, flags: ['reply-only', 'any-author', 'again', 'keep-worktrees'], valueFlags: ['min-number', ...AGENT] },
   run: { label: 'Run', description: 'Work issues and continue pull requests using this project’s Spar configuration.', numbers: true, flags: [...LOOP], valueFlags: ['max-rounds', 'min-number', 'absorb', ...AGENT] },
   code: { label: 'Code', description: 'Turn a project prompt into a detailed issue, then implement and review it as a pull request. Requires Spar 0.4.25 or newer.', prompt: true, dryRun: true, flags: ['file-only', ...LOOP], valueFlags: ['max-rounds', 'absorb', ...AGENT] },
@@ -76,6 +76,8 @@ export function buildArgs(command, input = {}) {
     } else throw new Error(`Unsupported option: ${flag}`);
   }
   if (input.flags?.['screen-only'] && input.flags?.['file-only']) throw new Error('Choose either screen only or file only.');
+  // A review after the merge posts nothing, so Spar refuses the flags that shape a posted review.
+  if (input.flags?.merged && (input.flags?.verdict || input.flags?.recheck)) throw new Error('Merged reviews post nothing, so choose merged or a verdict or recheck, not both.');
   if (input.flags?.['close-skipped'] && input.flags?.['no-close-skipped']) throw new Error('Choose either close skipped issues or leave them open.');
   if (input.limit) {
     if (['doctor', 'init', 'clean', 'code'].includes(command) || !/^[1-9]\d{0,5}$/.test(String(input.limit))) throw new Error('Invalid item limit.');

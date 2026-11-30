@@ -255,6 +255,7 @@ const AGENT_KEY = 'maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}" tit
 // Labels for command flags. A "command:flag" entry overrides the shared label where a flag means something different.
 const FLAG_FIELDS = {
   once: { label: 'Poll once and exit' },
+  merged: { label: 'Review merged pull requests and record what is still wrong' },
   verdict: { label: 'Submit a formal approval or change request' },
   recheck: { label: 'Recheck previous findings' },
   'reply-only': { label: 'Reply without changing code' },
