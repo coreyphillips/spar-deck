@@ -269,6 +269,7 @@ const FLAG_FIELDS = {
   'any-author': { label: 'Act on comments from anyone, not only collaborators' },
   again: { label: 'Answer comments Spar already answered' },
   'split:again': { label: 'Start a separate split even when one is recorded' },
+  'answer:again': { label: 'Judge mentions Spar already judged' },
   'file-issues': { label: 'File kept ideas as issues' },
   since: { label: 'Look back on first run', attrs: 'placeholder="e.g. 2h"' },
   'max-rounds': { label: 'Maximum rounds', attrs: `${NUMBER} placeholder="Use Spar default"` },
@@ -290,9 +291,9 @@ function commandFields() {
   const command = $('#command-select').value, spec = state.commands[command];
   const main = (spec.valueFlags || []).filter(flag => flagField(command, flag).main), advanced = (spec.valueFlags || []).filter(flag => !main.includes(flag));
   $('#command-description').textContent = spec.description;
-  $('#command-fields').innerHTML = `${spec.numbers ? '<label class="field">Issue or PR numbers <input name="targets" placeholder="All open items, or e.g. 42, 108" autocomplete="off"></label>' : ''}${main.map(flag => valueField(command, flag) + flagHelp(command, flag)).join('')}${spec.topic ? '<label class="field">Topic <input name="topic" maxlength="4000" placeholder="What would you like to explore?"></label>' : ''}${spec.prompt ? '<label class="field">Project prompt<textarea name="prompt" rows="6" maxlength="4000" required aria-describedby="code-prompt-help" placeholder="Describe the feature, bug, or enhancement, including expected behavior and constraints."></textarea></label><p id="code-prompt-help" class="help-text">Up to 4,000 characters. Dry run previews the issue; file only creates it without starting implementation.</p>' : ''}${spec.dryRun ? '<label class="checkbox-field"><input type="checkbox" name="dryRun"> Dry run: preview without posting or pushing</label>' : ''}`
+  $('#command-fields').innerHTML = `${spec.numbers ? `<label class="field">Issue or PR numbers <input name="targets" ${spec.needsTargets ? 'required placeholder="e.g. 42, 108"' : 'placeholder="All open items, or e.g. 42, 108"'} autocomplete="off"></label>` : ''}${main.map(flag => valueField(command, flag) + flagHelp(command, flag)).join('')}${spec.topic ? '<label class="field">Topic <input name="topic" maxlength="4000" placeholder="What would you like to explore?"></label>' : ''}${spec.prompt ? '<label class="field">Project prompt<textarea name="prompt" rows="6" maxlength="4000" required aria-describedby="code-prompt-help" placeholder="Describe the feature, bug, or enhancement, including expected behavior and constraints."></textarea></label><p id="code-prompt-help" class="help-text">Up to 4,000 characters. Dry run previews the issue; file only creates it without starting implementation.</p>' : ''}${spec.dryRun ? '<label class="checkbox-field"><input type="checkbox" name="dryRun"> Dry run: preview without posting or pushing</label>' : ''}`
     + (spec.flags || []).map(flag => `<label class="checkbox-field"><input type="checkbox" name="flag:${flag}"> ${esc(flagField(command, flag).label)}</label>`).join('')
-    + `<div class="advanced-options">${!['doctor', 'init', 'clean', 'brainstorm', 'code'].includes(command) ? '<label class="field">Item limit <input name="limit" type="number" min="1" max="999999" placeholder="20 (Spar default)"></label>' : ''}${advanced.map(flag => valueField(command, flag)).join('')}</div>${advanced.map(flag => flagHelp(command, flag)).join('')}`;
+    + `<div class="advanced-options">${!['doctor', 'init', 'clean', 'brainstorm', 'code', 'post'].includes(command) ? '<label class="field">Item limit <input name="limit" type="number" min="1" max="999999" placeholder="20 (Spar default)"></label>' : ''}${advanced.map(flag => valueField(command, flag)).join('')}</div>${advanced.map(flag => flagHelp(command, flag)).join('')}`;
   commandPreview();
 }
 function commandInput() {

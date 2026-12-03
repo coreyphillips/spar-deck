@@ -26,6 +26,21 @@ test('review can read merged pull requests, but not with the flags that shape a 
   assert.throws(() => buildArgs('review', { flags: { merged: 'true' } }));
   assert.throws(() => buildArgs('checkin', { flags: { merged: true } }));
 });
+test('answer takes issue numbers, a dry run, and the agent options', () => {
+  assert.deepEqual(buildArgs('answer', { targets: '229', dryRun: true }), ['answer', '229', '--dry-run']);
+  assert.deepEqual(buildArgs('answer', { flags: { again: true, 'min-number': '100', first: 'codex' }, limit: 5 }), ['answer', '--again', '--min-number', '100', '--first', 'codex', '--limit', '5']);
+  assert.throws(() => buildArgs('answer', { flags: { 'reply-only': true } }));
+  assert.throws(() => buildArgs('answer', { flags: { again: 'true' } }));
+});
+test('post needs numbers and takes nothing that would run an agent', () => {
+  assert.deepEqual(buildArgs('post', { targets: '#108, 229' }), ['post', '108', '229']);
+  assert.deepEqual(buildArgs('post', { targets: '108', dryRun: true }), ['post', '108', '--dry-run']);
+  for (const targets of [undefined, '']) assert.throws(() => buildArgs('post', { targets }), /numbers to post/);
+  assert.throws(() => buildArgs('post', { targets: '108', limit: 5 }), /item limit/);
+  for (const flag of ['first', 'base', 'instructions', 'file', 'again']) {
+    assert.throws(() => buildArgs('post', { targets: '108', flags: { [flag]: flag === 'again' ? true : 'x' } }), /Unsupported option/);
+  }
+});
 test('canonical project paths cannot escape the configured root', t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-path-')); t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const root = path.join(temp, 'root'); fs.mkdirSync(root); fs.mkdirSync(path.join(root, 'project')); fs.mkdirSync(path.join(temp, 'outside'));

@@ -20,12 +20,13 @@ Choose specific pull requests, preview a dry run, and adjust review options befo
 - Add project cards, drag them into your preferred order, or use keyboard-accessible move buttons.
 - Start Listen and Review directly from a card.
 - Review pull requests that already merged and record what is still wrong as follow-ups, with Spar 0.4.40 or newer.
+- Answer the questions an issue puts to you by name with Answer, and post what a dry run of Review or Answer saved with Post, without running the agents again.
 - Filter cards by All projects, Active, Working, or Needs attention. Active includes listeners. Working shows only projects running another command.
 - See how many follow-ups wait in a project's `.spar/followups.md`, counted the way `spar followup` counts them. The card shows nothing when the queue is empty. Click the count to open Follow up.
 - Click a card's folder path to open the project in Finder on macOS. Click its branch to open that branch on GitHub when the project's `origin` remote is on github.com.
 - Edit each project's `spar.toml` with syntax checks and protection against stale saves.
 - Turn a feature request, bug report, or enhancement into an issue and PR with Code.
-- Run check-in, triage, resume, brainstorm, follow-up, split, doctor, initialize, and clean with structured command options.
+- Run check-in, answer, post, triage, resume, brainstorm, follow-up, split, doctor, initialize, and clean with structured command options.
 - Choose issue or PR numbers, dry runs, limits, a lowest issue number, the base branch, the first agent, extra instructions, Resume's next reviewer, and other supported command flags.
 - Read live output and previous runs, including exit status and timestamps.
 - See a run where Spar escalated an item to you as **Escalated**, not Failed. The project stays under Needs attention until you decide. **Failed** means something went wrong, such as a crash, a failed write, a wave of work that stopped early, or an item that ended in `error`.
@@ -42,6 +43,7 @@ The server uses one small TOML parser dependency. There are no external fonts, a
 - Spar 0.4.25 or newer for the Code command. Upgrade Spar after that release is published.
 - Spar 0.4.33 or newer for Listen to run `spar run` on issues assigned to you.
 - Spar 0.4.40 or newer for Review's merged option.
+- Spar 0.4.29 or newer for Answer, and for posting a saved answer with Post.
 - Spar's normal prerequisites, including GitHub CLI authentication and the tools selected in each project's `spar.toml`.
 
 ## Start
@@ -111,8 +113,21 @@ The three-dot command button offers each command's options from `spar <command> 
 Every agent command accepts a base branch, the agent that implements first, and extra
 instructions for this run. Run, Code, Follow up, and Resume can also keep worktrees and
 absorb follow-up waves. Run, Code, and Follow up can retriage or close declined issues.
-Check in, Split, and Brainstorm add their own options. Agent keys are the names under
+Check in, Answer, Split, and Brainstorm add their own options. Agent keys are the names under
 `[agents]` in `spar.toml`, such as `claude` or `codex`.
+
+**Answer** runs `spar answer`. It finds the places on an issue that mention you and
+have not been answered. One agent drafts an answer to each question with the code
+open, and the other checks every one. A question of fact both agree on is answered
+in one comment. Anything that asks you to decide, commit, or give a view is never
+answered for you: it is listed in `.spar/answers/issue-N.md`. Leave the numbers blank
+for the open issues that mention you. A dry run prints the answer and saves it.
+
+**Post** runs `spar post` with the issue or PR numbers you enter, and posts the
+review or answer that a dry run of Review or Answer saved, exactly as saved. It runs
+no agent, so it takes none of the agent options or an item limit, and it needs at
+least one number. Its dry run shows what would go up. Posting a different file with
+`--file` takes a path, so run that from a terminal.
 
 Options that take a path, `--quiet`, `--auto-merge`, `--no-worktrees`, and destructive
 clean or init options are not offered. Run Spar from a terminal for those.
