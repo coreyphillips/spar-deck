@@ -203,13 +203,17 @@ async function refresh(force = false) {
   refreshing = true;
   try {
     const next = await api('/api/state'); state = next; connected = true;
+    if (reloadAfterUpdate()) return;
     $('#connection-label').textContent = 'Background service online'; $('#connection-dot').classList.remove('offline');
     const nextSignature = JSON.stringify({ projects: next.projects, jobs: next.jobs.map(({ heartbeat, ...rest }) => rest) });
     if ((force || nextSignature !== signature) && !draggedId) { signature = nextSignature; render(); }
     if ($('#logs-dialog').open && selectedLog) await refreshLog();
     if ($('#config-dialog').open) { await checkConfigUpdate(); configControls(); }
+    if (sessionStorage.getItem('deck-open-about')) { sessionStorage.removeItem('deck-open-about'); if (!$('#about-dialog').open) about(); }
+    if ($('#about-dialog').open) await refreshUpdate();
   } catch (error) {
     connected = false; $('#connection-label').textContent = 'Reconnecting to service'; $('#connection-dot').classList.add('offline');
+    renderUpdatePanel();
     $('#footer-status').textContent = 'Service offline. Started runs may still be working.';
     if (!state.token) $('#projects').innerHTML = `<div class="empty-state">${icon('radio')}<h2>Waiting for your deck.</h2><p>The local service is not available yet. This page will reconnect automatically.</p></div>`;
   } finally { refreshing = false; }
@@ -418,8 +422,83 @@ async function refreshLog() {
 }
 async function reorder(ids) { await api('/api/order', 'PUT', { ids }); await refresh(true); }
 function about() {
-  $('#about-content').innerHTML = `<span class="about-version">Spar Deck 1.0 · ${esc(state.version)}</span><h3>Close the tab. Keep the momentum.</h3><p>Each command runs in its own background supervisor. Closing this page or restarting the web service leaves your runs working. Open the deck again to reconnect.</p><h3>One command per project</h3><p>Each project runs one command at a time. This keeps Spar’s shared state and worktrees from competing. Other projects run independently.</p><h3>Pause Listen for another command</h3><p>While a project listens, open command options to run something else. Deck stops Listen the way Stop run does, starts your command once Listen has exited, and starts Listen again with the same options when the command completes, fails, or is stopped. Choose Don’t restart Listen on the card to keep it off. Listen stays off if the command is interrupted, for example by a reboot, or if Listen did not stop cleanly. The restart happens even with this page closed.</p><h3>Saved on this Mac</h3><p>Your cards, their order, and run history live in <code>${esc(state.dataDir)}</code>. Each run keeps up to two 2 MB log segments. A reboot ends active commands; they are marked interrupted and can be started again from a card.</p><h3>Project root</h3><p><code>${esc(state.root)}</code></p><h3>Background service</h3><p>The included macOS login service keeps the dashboard available and starts it when you sign in. Use <code>npm run service:status</code> from the Spar Deck folder to check it.</p><h3>Your existing Spar configuration</h3><p>Commands use each project’s <code>spar.toml</code> and your installed tools. Listen can trigger reviews and check-ins. Review posts findings unless you choose a dry run in command options.</p>`;
+  $('#about-content').innerHTML = `<span class="about-version" id="about-version"></span><div class="about-update" id="about-update"></div><h3>Close the tab. Keep the momentum.</h3><p>Each command runs in its own background supervisor. Closing this page or restarting the web service leaves your runs working. Open the deck again to reconnect.</p><h3>One command per project</h3><p>Each project runs one command at a time. This keeps Spar’s shared state and worktrees from competing. Other projects run independently.</p><h3>Pause Listen for another command</h3><p>While a project listens, open command options to run something else. Deck stops Listen the way Stop run does, starts your command once Listen has exited, and starts Listen again with the same options when the command completes, fails, or is stopped. Choose Don’t restart Listen on the card to keep it off. Listen stays off if the command is interrupted, for example by a reboot, or if Listen did not stop cleanly. The restart happens even with this page closed.</p><h3>Saved on this Mac</h3><p>Your cards, their order, and run history live in <code>${esc(state.dataDir)}</code>. Each run keeps up to two 2 MB log segments. A reboot ends active commands; they are marked interrupted and can be started again from a card.</p><h3>Project root</h3><p><code>${esc(state.root)}</code></p><h3>Background service</h3><p>The included macOS login service keeps the dashboard available and starts it when you sign in. Use <code>npm run service:status</code> from the Spar Deck folder to check it.</p><h3>Your existing Spar configuration</h3><p>Commands use each project’s <code>spar.toml</code> and your installed tools. Listen can trigger reviews and check-ins. Review posts findings unless you choose a dry run in command options.</p>`;
+  updatePanelHTML = '';
   $('#about-dialog').showModal();
+  action(refreshUpdate);
+}
+// Check for Updates. The server checks everything before it stops a listener, so the confirmation
+// lists exactly what will stop.
+let updateCheck = null, updateOutput = '', updatePanelHTML = '', reloadNoticeShown = false;
+const loadedAt = Date.now();
+const UPDATE_STEPS = {
+  stopping: ['Stopping listeners.', 'stopping listeners'],
+  spar: ['Installing Spar with cargo install spar-cli --force. This can take several minutes.', 'installing Spar'],
+  deck: ['Fast-forwarding Spar Deck to its upstream.', 'updating Spar Deck'],
+  npm: ['Installing Spar Deck’s dependencies with npm ci.', 'running npm ci'],
+  restart: ['Restarting the web server. This page reloads itself when the deck is back.', 'restarting the web server'],
+};
+const updateActive = update => !!update && (['running', 'restarting'].includes(update.status) || update.listeners.some(l => l.status === 'pending'));
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+function updatePanel() {
+  const update = state.update;
+  const output = `<pre class="update-output" tabindex="0" aria-label="Update output">${esc(updateOutput || 'Waiting for output…')}</pre>`;
+  if (updateActive(update)) {
+    const step = ['running', 'restarting'].includes(update.status) ? UPDATE_STEPS[update.step]?.[0] || 'Working.' : 'Starting listeners again.';
+    return `<h3>Updating Spar and Spar Deck</h3><p role="status">${esc(step)}${connected ? '' : ' The deck is offline for now.'}</p>${output}`;
+  }
+  if (updateCheck?.status === 'checking' || updateCheck?.status === 'starting') return `<p role="status">${updateCheck.status === 'checking' ? 'Checking that everything is ready to update…' : 'Stopping listeners and starting the update…'}</p>`;
+  if (updateCheck?.status === 'confirm') {
+    const { listeners, branch, upstream, commits, warnings } = updateCheck.plan;
+    return `<h3>Update Spar and Spar Deck?</h3><p>Deck installs Spar with <code>cargo install spar-cli --force</code>, fast-forwards this Spar Deck checkout from ${esc(branch)} to ${esc(upstream)} (${commits ? `${plural(commits, 'new commit')}` : 'already up to date'}), runs <code>npm ci</code>, and restarts its web server.</p>`
+      + (listeners.length ? `<p class="pause-notice">These listeners stop the way Stop run stops them, so any work they are doing is interrupted. Each starts again with the same options when the update finishes, even if it fails.</p><ul>${listeners.map(l => `<li><strong>${esc(l.projectName)}</strong> <code>${esc(l.command)}</code></li>`).join('')}</ul>` : '<p>No listeners are running, so nothing stops.</p>')
+      + `<p class="pause-notice">The deck cannot run commands while Spar builds, which can take several minutes, and it goes offline while its web server restarts. This page reloads itself when the deck is back.</p>${warnings.map(w => `<p class="update-message error">${esc(w)}</p>`).join('')}<div class="update-buttons"><button class="button" data-update="cancel">Cancel</button><button class="button primary" data-update="confirm">Update and restart</button></div>`;
+  }
+  let html = '<p>Install the latest Spar, update this Spar Deck checkout, and restart the deck and its listeners.</p>';
+  if (updateCheck?.status === 'error') html += `<p class="update-message error" role="alert">${esc(updateCheck.error)}</p>`;
+  const skipped = (update?.listeners || []).filter(l => ['skipped', 'failed'].includes(l.status)).map(l => `Listen for ${l.projectName} did not restart: ${l.reason || l.error}`).join(' ');
+  if (update?.status === 'failed') {
+    html += `<p class="update-message error">The last update failed while ${esc(UPDATE_STEPS[update.step]?.[1] || 'updating')}: ${esc(update.error)}${update.step === 'npm' ? ' Run npm ci in the Spar Deck folder before the web server restarts.' : ''} ${esc(skipped || 'Listeners were started again.')}</p><details><summary>Update output</summary>${output}</details>`;
+  } else if (update?.status === 'completed') html += `<p class="update-message">Updated ${esc(time(update.endedAt))}. ${esc(skipped)}</p>`;
+  return `${html}<button class="button" data-update="check" ${connected ? '' : 'disabled'}>Check for Updates</button>`;
+}
+function renderUpdatePanel() {
+  if (!$('#about-dialog').open) return;
+  setText('#about-version', `Spar Deck 1.0 · ${state.version}`);
+  const html = updatePanel();
+  if (html === updatePanelHTML) return;
+  updatePanelHTML = html; $('#about-update').innerHTML = html;
+  const output = $('#about-update .update-output'); if (output) output.scrollTop = output.scrollHeight;
+}
+async function refreshUpdate() {
+  if (updateActive(state.update) || state.update?.status === 'failed') {
+    const result = await api('/api/update');
+    updateOutput = result.output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r\n?/g, '\n');
+  }
+  renderUpdatePanel();
+}
+async function updateAction(kind) {
+  if (kind === 'cancel') { updateCheck = null; return renderUpdatePanel(); }
+  if (kind !== 'check' && kind !== 'confirm') return;
+  updateCheck = { status: kind === 'check' ? 'checking' : 'starting' }; renderUpdatePanel();
+  try {
+    if (kind === 'check') updateCheck = { status: 'confirm', plan: await api('/api/update/check', 'POST', {}) };
+    else { await api('/api/update', 'POST', {}); updateCheck = null; await refresh(true); }
+  } catch (error) { updateCheck = { status: 'error', error: error.message }; }
+  renderUpdatePanel();
+}
+// The restarted server serves new app.js and style.css, so a page open during an update reloads once.
+// Unsaved config edits would be lost, so the page asks instead.
+function reloadAfterUpdate() {
+  const update = state.update;
+  if (update?.status !== 'completed' || Date.parse(update.endedAt) < loadedAt || sessionStorage.getItem('deck-reloaded') === update.id) return false;
+  if ($('#config-dialog').open && configDirty()) {
+    if (!reloadNoticeShown) { reloadNoticeShown = true; toast('Spar Deck was updated. Save or copy your config edits, then reload this page to use the new version.', true); }
+    return false;
+  }
+  sessionStorage.setItem('deck-reloaded', update.id); sessionStorage.setItem('deck-open-about', '1');
+  location.reload();
+  return true;
 }
 // Delegation keeps controls working through live status updates.
 document.addEventListener('click', event => {
@@ -430,6 +509,7 @@ document.addEventListener('click', event => {
   const folder = event.target.closest('[data-folder]'); if (folder) action(() => browse(folder.dataset.folder));
   const add = event.target.closest('[data-add-path]'); if (add) action(() => addProject(add.dataset.addPath));
   const job = event.target.closest('[data-job]'); if (job) action(() => openLogs(job.dataset.job));
+  const update = event.target.closest('[data-update]'); if (update) action(() => updateAction(update.dataset.update));
   const button = event.target.closest('[data-action]'); if (!button) return;
   const project = state.projects.find(p => p.id === button.dataset.project);
   action(async () => {

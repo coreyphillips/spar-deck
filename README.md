@@ -102,7 +102,8 @@ after filing, use **Run** with the issue number printed in the output to continu
 Starting Code again files a new issue. Prompts are stored in the local run history
 and job request files alongside the command's other arguments.
 
-Code requires Spar 0.4.25 or newer. After the release is published, upgrade with
+Code requires Spar 0.4.25 or newer. Use **Check for Updates** in **About your deck**
+(see [Update Spar and Spar Deck](#update-spar-and-spar-deck)), or upgrade by hand with
 `cargo install spar-cli --locked`. If you use `SPAR_BIN`, update that executable
 instead. Restart the deck server after updating this checkout, then reload the
 browser. Updating the server leaves active Spar commands running.
@@ -210,10 +211,54 @@ choosing a model or effort. The Update option is also available under
 **Initialize** in command options. Reset is not. Saving does not
 start a Spar command or change the dashboard's own environment settings.
 
-To update an existing installation, pull the latest code, run `npm ci`, restart
+To update an existing installation by hand, pull the latest code, run `npm ci`, restart
 the server, and reload the browser. For the macOS login service, use
 `npm run service:install` from its permanent checkout to restart it. Existing
-Spar runs continue through the server restart.
+Spar runs continue through the server restart. **Check for Updates** does all of this,
+and updates Spar too.
+
+## Update Spar and Spar Deck
+
+Open **About your deck** (**About** on a phone) and choose **Check for Updates**. Deck
+first checks that it can update without losing anything, then shows what will stop.
+Nothing stops until you confirm, and **Cancel** changes nothing. After you confirm, Deck:
+
+1. Stops every running Deck listener the way **Stop run** does, so any work a listener
+   is doing is interrupted. Each listener's project and options are saved in `deck.json`.
+2. Once every one of those runs has ended as stopped, runs `cargo install spar-cli --force`.
+   This rebuilds Spar even when it is current, and can take several minutes.
+3. Fast-forwards this Spar Deck checkout to its branch's upstream, then runs `npm ci`.
+   Untracked files, such as `spar.toml` and `.spar-worktrees/`, are left alone, and no
+   local commit or change is reset or discarded.
+4. Restarts the web server on the new code. Under the login service, launchd restarts it.
+   A server started with `npm start` starts a detached replacement and exits, so the
+   terminal session ends. The replacement logs to `service.log` and `service-error.log`
+   in the data directory; stop it from Activity Monitor or install the login service.
+5. Starts each stopped listener once with the same options, using the new Spar. Its log
+   says Deck restarted it after an update. An open dashboard reloads itself once and
+   shows the new `spar --version` in About. If the config editor has unsaved edits, the
+   page asks you to reload instead.
+
+The About dialog shows the current step and the output while this runs, including after
+the server restarts. The output is kept in `update/output.log` in the data directory. If a
+step fails, the remaining steps are skipped, the failure and its output are shown, and the
+listeners are still started again. A failed `cargo install` leaves the previous Spar in
+place. If `npm ci` fails, the server keeps running the old code; run `npm ci` in the
+checkout before it next restarts. While an update runs, starting commands, saving or
+updating a configuration, removing cards, and starting another update are refused.
+
+Deck refuses to update, and stops nothing, when:
+
+- Any project is running a command other than Listen, including one that paused a
+  listener, or a run is starting, stopping, or needs attention.
+- A listener was started with **Poll once**, or is waiting to restart after another command.
+- `cargo` or `npm` is not on the web server's `PATH`. For the login service that is the
+  `PATH` captured by `npm run service:install`.
+- The Spar Deck checkout is not on a branch with an upstream, has modified tracked files,
+  or has commits its upstream does not, so it cannot fast-forward.
+
+If `SPAR_BIN` points somewhere other than Cargo's bin folder, Deck warns that `cargo install`
+does not update the executable it runs. Spar processes started outside Deck are not stopped.
 
 ## Run in the background on macOS
 
@@ -244,6 +289,7 @@ Removal preserves your saved data and any active Spar runs. Stop your runs in th
 | --- | --- | --- |
 | Close or reload the browser | Preserved | Continue |
 | Stop or restart the web server | Preserved | Continue independently |
+| Check for Updates | Preserved | Listeners stop and start again once with the same options; any other command blocks the update |
 | Computer sleeps | Preserved | Paused by the OS until wake |
 | Log out or reboot | Preserved | End; restart manually after login |
 
@@ -276,7 +322,8 @@ The dashboard binds only to `127.0.0.1`. Host and origin validation, same-origin
 - `jobs/<id>/request.json`: the exact command and working directory.
 - `jobs/<id>/status.json`: process status, heartbeat, exit code, and timestamps.
 - `jobs/<id>/output.log`: current output, rotated at 2 MB with one previous segment retained.
-- `service.log` and `service-error.log`: web-service startup diagnostics.
+- `update/output.log` and `update/status.json`: the last update's output and progress.
+- `service.log` and `service-error.log`: web-service startup diagnostics, and the output of a server Check for Updates restarted outside the login service.
 
 The output viewer displays the most recent 64 KB. Run history is retained until you remove it from the data folder while the service is stopped. Removing a card never deletes its project files or saved run history. Data files are local to your account and are not included in this repository.
 
@@ -297,7 +344,7 @@ npm ci
 npm test
 ```
 
-The test suite uses disposable Git repositories and a fake Spar executable. It verifies path confinement, argument validation, host/origin protection, card ordering, configuration syntax and stale-save protection, model and effort changes that touch one key, configuration reset, safe configuration file handling, follow-up counting, run persistence through a web-server restart, duplicate-run prevention, pausing and restarting a listener around another command, exit reporting, and termination of subprocesses in their own process groups. It does not run reviews or modify remote repositories.
+The test suite uses disposable Git repositories and a fake Spar executable. It verifies path confinement, argument validation, host/origin protection, card ordering, configuration syntax and stale-save protection, model and effort changes that touch one key, configuration reset, safe configuration file handling, follow-up counting, run persistence through a web-server restart, duplicate-run prevention, pausing and restarting a listener around another command, updating Spar and Spar Deck with fake `cargo` and `npm` and a disposable upstream, exit reporting, and termination of subprocesses in their own process groups. It does not run reviews or modify remote repositories.
 
 The interface is plain HTML, CSS, and JavaScript in `public/`. The HTTP server and independent run supervisor are in `src/`. Changes to static assets require a browser reload; server changes require a restart.
 
