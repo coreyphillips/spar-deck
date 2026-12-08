@@ -24,7 +24,7 @@ Choose specific pull requests, preview a dry run, and adjust review options befo
 - Filter cards by All projects, Active, Working, or Needs attention. Active includes listeners. Working shows only projects running another command.
 - See how many follow-ups wait in a project's `.spar/followups.md`, counted the way `spar followup` counts them. The card shows nothing when the queue is empty. Click the count to open Follow up.
 - Click a card's folder path to open the project in Finder on macOS. Click its branch to open that branch on GitHub when the project's `origin` remote is on github.com.
-- Edit each project's `spar.toml` with syntax checks and protection against stale saves.
+- Edit each project's `spar.toml` with syntax checks and protection against stale saves, choose each agent's model and effort from drop-downs, and update or reset the file with Spar.
 - Turn a feature request, bug report, or enhancement into an issue and PR with Code.
 - Run check-in, answer, post, triage, resume, brainstorm, follow-up, split, doctor, initialize, and clean with structured command options.
 - Choose issue or PR numbers, dry runs, limits, a lowest issue number, the base branch, the first agent, extra instructions, Resume's next reviewer, and other supported command flags.
@@ -130,7 +130,9 @@ least one number. Its dry run shows what would go up. Posting a different file w
 `--file` takes a path, so run that from a terminal.
 
 Options that take a path, `--quiet`, `--auto-merge`, `--no-worktrees`, and destructive
-clean or init options are not offered. Run Spar from a terminal for those.
+clean or init options are not offered. Run Spar from a terminal for those. The one
+exception is **Reset Config** in the config editor, which runs `spar init --force`
+after asking first.
 
 When a PR's head moves after Spar saved its review state, Resume stops and asks for
 `--next <agent>`. Choose **Resume**, enter the PR number, and enter the agent that
@@ -144,11 +146,30 @@ Click **Edit config** on a project card to open that repository's `spar.toml`.
 The editor shows the full file, including comments, so all Spar options remain
 available. The project name and exact file path appear above the editor.
 
+Above the text are a model and an effort drop-down for each of the project's two
+agents, labelled with the agent key, such as **claude model** and **codex effort**.
+
+- Each list starts with **CLI default**, then the choices `spar init` wrote as
+  comments in that agent's `[agents.NAME]` table, in Spar's order. The value set in
+  the file is always listed and selected, even if it is not one of them. Spar calls
+  these lists hints: the CLI decides which models your account can use.
+- Choosing a value saves it to `spar.toml` at once. Deck sets `model` or `effort` in
+  that agent's table, uncommenting Spar's `# model = ...` line when there is one, and
+  the editor shows the new file. **CLI default** comments the line out again.
+  Nothing else changes: not the fallback table, `[loop.effort_schedule]`, other
+  comments, key order, line endings, or file permissions.
+- When `[loop.effort_schedule]` sets an effort for a kind of call, it wins over the
+  agent's effort for that call.
+- The drop-downs are unavailable while the draft has unsaved edits, a command is
+  active for the project, an update or reset runs, or the file does not exist. They
+  also need exactly two agents, each written as its own `[agents.NAME]` table.
+  The editor says which reason applies. Otherwise, edit the text.
+
 - **Save config** checks TOML syntax, then writes the edited text atomically.
   Comments, ordering, and existing file permissions are preserved. Files using
   CRLF line endings keep that convention. The editor supports UTF-8 files up to
   64 KB; larger files can still be edited in your usual text editor.
-- **Update config** runs `spar init --update` in the selected project using your
+- **Update Config** runs `spar init --update` in the selected project using your
   installed Spar version, then reloads the editor after a successful run. It appends
   missing options as comments with their defaults and descriptions, preserving
   existing settings. Upgrade Spar first to pick up newly released options. Save or
@@ -156,13 +177,22 @@ available. The project name and exact file path appear above the editor.
   The file must already exist; use Initialize first if needed. Update progress and
   failures appear in the editor, with **View update output** for the command log.
   Updates also appear in run history and continue if you close the editor.
+- **Reset Config** runs `spar init --force` in the project after you confirm. It
+  replaces every setting and comment in `spar.toml` with what `spar init` writes
+  now, and Spar picks the agent pair again from the CLIs installed on this Mac.
+  No backup is kept, so copy anything you want to keep first. It has the same
+  requirements as Update Config, refuses to run if the file changed on disk since
+  the editor loaded it, and reloads the editor when it succeeds. If Spar finds
+  fewer than two agent CLIs, it exits without writing and the editor reports the
+  failure. **View reset output** shows the log, and the run appears in run history.
 - **Reload from disk** reads changes made by another editor. If the file changed
   since you opened it, saving is rejected and your draft stays in the editor.
   Copy your draft before reloading if you need to combine both versions.
 - Closing or reloading an editor with unsaved changes asks before discarding them.
   Changes are not autosaved. Browser reloads warn before leaving an unsaved draft.
 - You may inspect or draft changes while a command is active, but saving requires
-  stopping that project's Deck command first. Updating requires the same. Use **Stop run** inside the editor
+  stopping that project's Deck command first. The drop-downs, updating, and
+  resetting require the same. Use **Stop run** inside the editor
   to keep your draft while it stops. Start the command again to use the saved settings.
   Stop any Spar command launched outside Deck yourself before changing its config.
 
@@ -175,8 +205,9 @@ It never commits or pushes configuration changes.
 Syntax validation uses [smol-toml](https://github.com/squirrelchat/smol-toml), which
 accepts TOML 1.1. It does not check Spar's schema, option compatibility with your
 installed version, tool availability, or authentication. After saving, choose
-**Doctor** in that project's command options for those checks. The Update option
-is also available under **Initialize** in command options. Saving does not
+**Doctor** in that project's command options for those checks, including after
+choosing a model or effort. The Update option is also available under
+**Initialize** in command options. Reset is not. Saving does not
 start a Spar command or change the dashboard's own environment settings.
 
 To update an existing installation, pull the latest code, run `npm ci`, restart
@@ -266,7 +297,7 @@ npm ci
 npm test
 ```
 
-The test suite uses disposable Git repositories and a fake Spar executable. It verifies path confinement, argument validation, host/origin protection, card ordering, configuration syntax and stale-save protection, safe configuration file handling, follow-up counting, run persistence through a web-server restart, duplicate-run prevention, pausing and restarting a listener around another command, exit reporting, and termination of subprocesses in their own process groups. It does not run reviews or modify remote repositories.
+The test suite uses disposable Git repositories and a fake Spar executable. It verifies path confinement, argument validation, host/origin protection, card ordering, configuration syntax and stale-save protection, model and effort changes that touch one key, configuration reset, safe configuration file handling, follow-up counting, run persistence through a web-server restart, duplicate-run prevention, pausing and restarting a listener around another command, exit reporting, and termination of subprocesses in their own process groups. It does not run reviews or modify remote repositories.
 
 The interface is plain HTML, CSS, and JavaScript in `public/`. The HTTP server and independent run supervisor are in `src/`. Changes to static assets require a browser reload; server changes require a restart.
 
