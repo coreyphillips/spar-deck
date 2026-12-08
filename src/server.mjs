@@ -261,8 +261,14 @@ export async function createDeck(options = {}) {
   function updaterStatus() {
     const status = readJSON(path.join(updateFolder, 'status.json'), null);
     if (status?.id !== state.update.id) return { status: 'failed', error: 'The update process did not start.' };
-    if (status.status === 'running' && Date.now() - status.heartbeat > 12000) return { ...status, status: 'failed', error: 'The update process stopped responding before it finished.' };
+    // A stale heartbeat alone does not end the update: a paused or killed updater can leave cargo, git or npm running.
+    if (status.status === 'running' && Date.now() - status.heartbeat > 12000 && !groupAlive(state.update.pid)) return { ...status, status: 'failed', error: 'The update process stopped responding before it finished.' };
     return status;
+  }
+  // The updater is spawned detached, so it leads a process group that also holds the commands it runs.
+  function groupAlive(pid) {
+    if (!pid) return false;
+    try { process.kill(-pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
   }
   function updateView() {
     if (!state.update) return null;
@@ -317,6 +323,7 @@ export async function createDeck(options = {}) {
     const updater = spawn(process.execPath, [path.join(source, 'updater.mjs'), dataDir], { detached: true, stdio: 'ignore', env: process.env });
     updater.on('error', error => atomicJSON(path.join(updateFolder, 'status.json'), { id: updateId, status: 'failed', step: 'stopping', error: error.message, heartbeat: Date.now(), endedAt: new Date().toISOString() }));
     updater.unref();
+    state.update.pid = updater.pid; save();
     return updateView();
   }
   function finishUpdate(status, error, step) {
@@ -357,10 +364,13 @@ export async function createDeck(options = {}) {
       if (entry.status !== 'pending') continue;
       const listener = state.jobs.find(j => j.id === entry.listenerId);
       const view = listener && jobView(listener);
-      if (view && ACTIVE.has(view.status)) continue;
+      // Only a listener still shutting down is worth waiting for. One that never took the stop may stay
+      // active indefinitely, and its pending record would keep every project locked.
+      if (view?.status === 'stopping') continue;
       const project = state.projects.find(p => p.id === entry.projectId);
       if (!project || view?.status !== 'stopped') {
-        Object.assign(entry, { status: 'skipped', reason: project ? `Listen ended as ${view?.status || 'missing'} instead of stopping cleanly.` : 'The card was removed.' });
+        const reason = ACTIVE.has(view?.status) ? `Listen did not stop for the update and is still ${view.status}.` : `Listen ended as ${view?.status || 'missing'} instead of stopping cleanly.`;
+        Object.assign(entry, { status: 'skipped', reason: project ? reason : 'The card was removed.' });
         changed = true; continue;
       }
       if (activeJobs(project.id).length) continue;

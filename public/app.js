@@ -459,7 +459,7 @@ function updatePanel() {
   const skipped = (update?.listeners || []).filter(l => ['skipped', 'failed'].includes(l.status)).map(l => `Listen for ${l.projectName} did not restart: ${l.reason || l.error}`).join(' ');
   if (update?.status === 'failed') {
     html += `<p class="update-message error">The last update failed while ${esc(UPDATE_STEPS[update.step]?.[1] || 'updating')}: ${esc(update.error)}${update.step === 'npm' ? ' Run npm ci in the Spar Deck folder before the web server restarts.' : ''} ${esc(skipped || 'Listeners were started again.')}</p><details><summary>Update output</summary>${output}</details>`;
-  } else if (update?.status === 'completed') html += `<p class="update-message">Updated ${esc(time(update.endedAt))}. ${esc(skipped)}</p>`;
+  } else if (update?.status === 'completed') html += `<p class="update-message">Updated ${esc(time(update.endedAt))}. ${esc(skipped)}</p><details><summary>Update output</summary>${output}</details>`;
   return `${html}<button class="button" data-update="check" ${connected ? '' : 'disabled'}>Check for Updates</button>`;
 }
 function renderUpdatePanel() {
@@ -471,7 +471,7 @@ function renderUpdatePanel() {
   const output = $('#about-update .update-output'); if (output) output.scrollTop = output.scrollHeight;
 }
 async function refreshUpdate() {
-  if (updateActive(state.update) || state.update?.status === 'failed') {
+  if (state.update) {
     const result = await api('/api/update');
     updateOutput = result.output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r\n?/g, '\n');
   }
