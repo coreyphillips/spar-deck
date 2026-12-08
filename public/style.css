@@ -20,6 +20,13 @@ button.config-state{border:0;background:var(--purple-soft);border-radius:5px;pad
 @media(max-width:650px){#config-form{margin:0 18px}.config-buttons{width:100%}.config-buttons .button{flex:1}#config-editor{font-size:13px}}
 
 .config-notice .button{margin-left:8px}
+.config-controls{display:flex;align-items:flex-end;gap:8px 15px;flex-wrap:wrap;margin-bottom:2px}
+.config-agents{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 12px;flex:1 1 520px;min-width:0}
+.config-agents .field span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.config-controls>.config-buttons{margin-bottom:17px}
+#config-reason{display:block;color:#6e6778}
+#config-reason:empty{display:none}
+@media(max-width:650px){.config-agents{grid-template-columns:1fr 1fr}}
 
 /* Pending follow-up count beside the status badge. */
 .badge.followups{border:0;background:#eaf0f8;color:#52678c}

@@ -9,7 +9,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ACTIVE, COMMANDS, defaultDataDir, atomicJSON, readJSON, resolveDirectory, buildArgs, id, socketPath, tailFile } from './core.mjs';
 import { processTable, processTableAsync } from './process-tree.mjs';
-import { readConfig, writeConfig } from './project-config.mjs';
+import { readConfig, writeConfig, configState, writeAgentOption } from './project-config.mjs';
 import { readFollowupCount } from './followups.mjs';
 import { githubBranchUrl } from './remote.mjs';
 const execute = promisify(execFile);
@@ -150,12 +150,23 @@ export async function createDeck(options = {}) {
       // Spar commands share state and worktrees. Serializing a project avoids competing runs.
       requireIdle(project, 'Stop this project’s active command before starting another.');
     }
-    if (input.command === 'init' && input.flags?.update === true) {
-      const config = readConfig(root, project);
-      if (!config.exists) throw new Error('Initialize this project before updating its configuration.');
-      if (input.configRevision !== undefined && input.configRevision !== config.revision) throw conflict('spar.toml changed on disk. Reload the file before updating.');
-    }
+    if (input.command === 'init' && input.flags?.update === true) checkConfigRun(project, input.configRevision, 'updating');
     return launch(project, input.command, args, resume ? { record: { resume }, request: { waitFor: resume.listenerId } } : {});
+  }
+  // Update and Reset let Spar rewrite spar.toml, so the file must exist and match what the editor loaded.
+  function checkConfigRun(project, revision, action) {
+    const config = readConfig(root, project);
+    if (!config.exists) throw new Error(`Initialize this project before ${action} its configuration.`);
+    if (revision !== undefined && revision !== config.revision) throw conflict(`spar.toml changed on disk. Reload the file before ${action}.`);
+  }
+  // --force stays out of COMMANDS.init, so only this route can overwrite a configuration, and only
+  // with the revision the editor showed when the reset was confirmed.
+  function resetConfig(project, input) {
+    resolveDirectory(root, project.path);
+    requireIdle(project, 'Stop this project’s active command before resetting its configuration.');
+    if (typeof input.configRevision !== 'string') throw new Error('Reload the configuration before resetting it.');
+    checkConfigRun(project, input.configRevision, 'resetting');
+    return launch(project, 'init', ['init', '--force']);
   }
   function launch(project, command, args, { record = {}, request = {} } = {}) {
     const job = { id: id(), projectId: project.id, projectName: project.name, command, args, createdAt: new Date().toISOString(), ...record };
@@ -250,11 +261,23 @@ export async function createDeck(options = {}) {
       const configMatch = url.pathname.match(/^\/api\/projects\/([\w-]+)\/config$/);
       if (configMatch && ['GET', 'PUT'].includes(req.method)) {
         const project = projectById(configMatch[1]);
-        if (req.method === 'GET') return reply(res, 200, readConfig(root, project));
+        if (req.method === 'GET') return reply(res, 200, configState(readConfig(root, project)));
         // JSON escaping can expand a 64 KB document by up to six times.
         const input = await body(req, 6 * 64 * 1024 + 1024);
         requireIdle(project, 'Stop this project’s active command before saving its configuration.');
-        return reply(res, 200, writeConfig(root, project, input));
+        return reply(res, 200, configState(writeConfig(root, project, input)));
+      }
+      const agentsMatch = url.pathname.match(/^\/api\/projects\/([\w-]+)\/config\/agents$/);
+      if (agentsMatch && req.method === 'PUT') {
+        const project = projectById(agentsMatch[1]);
+        const input = await body(req);
+        requireIdle(project, 'Stop this project’s active command before changing its configuration.');
+        return reply(res, 200, configState(writeAgentOption(root, project, input)));
+      }
+      const resetMatch = url.pathname.match(/^\/api\/projects\/([\w-]+)\/config\/reset$/);
+      if (resetMatch && req.method === 'POST') {
+        const input = await body(req);
+        return reply(res, 201, resetConfig(projectById(resetMatch[1]), input));
       }
       // POST only: GET skips the token check, so any page could otherwise open Finder windows.
       const revealMatch = url.pathname.match(/^\/api\/projects\/([\w-]+)\/reveal$/);

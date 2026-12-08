@@ -272,6 +272,114 @@ setTimeout(() => { fs.appendFileSync('spar.toml', '\\n# New option\\n# max_round
   assert.equal(fs.readFileSync(path.join(temp, 'outside.toml'), 'utf8'), original);
 });
 
+test('config reset runs spar init --force as a job, and drop-downs change one agent key on disk', { timeout: 20000 }, async t => {
+  const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'deck-config-reset-')));
+  const root = path.join(temp, 'project'), dataDir = path.join(temp, 'data');
+  fs.mkdirSync(root); execFileSync('git', ['init', '-q', root]);
+  const generated = [
+    '[agents.claude]', 'preset = "claude"', '',
+    "# Omit model to use the CLI's own default. One of: opus | fable |", '# sonnet.', '# model = "opus"', '',
+    "# Omit effort to use the CLI's own default. One of: high | low.", '# effort = "high"', '',
+    '[agents.codex]', 'preset = "codex"', '', '# model = "gpt-6.1-sol"', '',
+    '[agents.codex.fallback]', 'preset = "grok"', 'model = "grok-4.7"', '',
+    '[loop]', '# Kept as written.', 'max_rounds = 3', '',
+  ].join('\n');
+  fs.writeFileSync(path.join(temp, 'generated.toml'), generated);
+  // Listen stays up so a command can be active. Anything else but `init --force` exits 9.
+  const fake = path.join(temp, 'fake-spar');
+  fs.writeFileSync(fake, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version') process.exit(0);
+if (args[0] === 'listen') { setInterval(() => {}, 1000); process.on('SIGINT', () => process.exit(0)); }
+else if (JSON.stringify(args) !== JSON.stringify(['init', '--force'])) process.exit(9);
+else if (fs.readFileSync('spar.toml', 'utf8').includes('fail-reset')) { console.error('spar needs two agent CLIs'); process.exit(1); }
+else { fs.copyFileSync(${JSON.stringify(path.join(temp, 'generated.toml'))}, 'spar.toml'); console.log('wrote spar.toml'); }
+`, { mode: 0o700 });
+  const deck = await createDeck({ root, dataDir, binary: fake });
+  await new Promise(resolve => deck.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${deck.server.address().port}`;
+  const token = (await fetch(`${base}/api/state`).then(r => r.json())).token;
+  const request = async (url, method = 'GET', body, headers = {}) => {
+    const response = await fetch(base + url, { method, headers: { 'X-Deck-Token': token, 'Content-Type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: response.status, data: await response.json() };
+  };
+  const jobs = async () => (await request('/api/state')).data.jobs;
+  t.after(async () => {
+    for (const job of await jobs()) if (['starting', 'running'].includes(job.status)) await request(`/api/jobs/${job.id}/stop`, 'POST', {}).catch(() => {});
+    await until(async () => !(await jobs()).some(j => ['starting', 'running', 'stopping'].includes(j.status))).catch(() => {});
+    deck.server.closeAllConnections(); await new Promise(resolve => deck.server.close(resolve)); fs.rmSync(temp, { recursive: true, force: true });
+  });
+  const project = (await request('/api/projects', 'POST', { path: root })).data;
+  const file = path.join(root, 'spar.toml'), configUrl = `/api/projects/${project.id}/config`;
+  const reset = revision => request(`${configUrl}/reset`, 'POST', { configRevision: revision });
+  const finished = async jobId => until(async () => { const job = (await jobs()).find(j => j.id === jobId); return job.endedAt && job; });
+
+  // Reset needs an existing file, the token, and the revision the editor loaded.
+  assert.equal((await reset(null)).status, 400);
+  const original = '# My settings\n[loop]\nmax_rounds = 9\n'; fs.writeFileSync(file, original);
+  let config = (await request(configUrl)).data;
+  assert.equal(config.agents, null); assert.match(config.agentsError, /exactly two/);
+  assert.equal((await request(`${configUrl}/reset`, 'POST', { configRevision: config.revision }, { 'X-Deck-Token': '' })).status, 403);
+  assert.equal((await request(`${configUrl}/reset`, 'POST', {})).status, 400);
+  assert.equal((await reset('0'.repeat(64))).status, 409);
+  // --force is still not a command option.
+  assert.equal((await request('/api/jobs', 'POST', { projectId: project.id, command: 'init', flags: { force: true } })).status, 400);
+  assert.equal((await jobs()).length, 0);
+
+  const { status, data: job } = await reset(config.revision);
+  assert.equal(status, 201); assert.equal(job.command, 'init'); assert.deepEqual(job.args, ['init', '--force']);
+  assert.equal((await finished(job.id)).status, 'completed');
+  assert.deepEqual((await jobs()).map(j => j.id), [job.id], 'the reset is in run history');
+  assert.match((await request(`/api/jobs/${job.id}/log`)).data.output, /wrote spar\.toml/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'jobs', job.id, 'request.json'), 'utf8')), { cwd: root, binary: fake, args: ['init', '--force'] });
+  config = (await request(configUrl)).data;
+  assert.equal(config.content, generated);
+  assert.deepEqual(config.agents, [
+    { key: 'claude', model: null, effort: null, models: ['opus', 'fable', 'sonnet'], efforts: ['high', 'low'] },
+    { key: 'codex', model: null, effort: null, models: ['gpt-6.1-sol'], efforts: [] },
+  ]);
+
+  // A drop-down change writes one key, keeps the file mode, and returns the new file.
+  fs.chmodSync(file, 0o640);
+  const choose = (body, headers) => request(`${configUrl}/agents`, 'PUT', body, headers);
+  assert.equal((await choose({ agent: 'claude', key: 'model', value: 'fable', revision: config.revision }, { 'X-Deck-Token': '' })).status, 403);
+  for (const body of [{ agent: 'claude', key: 'model', value: 'gpt-6.1-sol' }, { agent: 'claude', key: 'model', value: 'grok-4.7' }, { agent: 'claude', key: 'model' }, { agent: 'claude', key: 'timeout', value: 'opus' }, { agent: 'grok', key: 'model', value: 'opus' }, { agent: 'codex', key: 'effort', value: 'high' }]) {
+    assert.equal((await choose({ ...body, revision: config.revision })).status, 400, JSON.stringify(body));
+  }
+  let changed = await choose({ agent: 'claude', key: 'model', value: 'fable', revision: config.revision });
+  assert.equal(changed.status, 200);
+  assert.equal(fs.readFileSync(file, 'utf8'), generated.replace('# model = "opus"', 'model = "fable"'));
+  assert.equal(changed.data.content, fs.readFileSync(file, 'utf8'));
+  assert.equal(changed.data.agents[0].model, 'fable');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+  assert.equal((await choose({ agent: 'claude', key: 'model', value: 'sonnet', revision: config.revision })).status, 409, 'a stale revision is refused');
+  changed = await choose({ agent: 'codex', key: 'model', value: 'gpt-6.1-sol', revision: changed.data.revision });
+  changed = await choose({ agent: 'claude', key: 'model', value: null, revision: changed.data.revision });
+  assert.equal(changed.status, 200);
+  assert.equal(fs.readFileSync(file, 'utf8'), generated.replace('# model = "opus"', '# model = "fable"').replace('# model = "gpt-6.1-sol"', 'model = "gpt-6.1-sol"'));
+  assert.equal(changed.data.agents[0].model, null);
+  assert.equal(changed.data.agents[1].model, 'gpt-6.1-sol');
+
+  // An active command blocks drop-downs and Reset.
+  const listen = (await request('/api/jobs', 'POST', { projectId: project.id, command: 'listen' })).data;
+  await until(async () => (await jobs()).find(j => j.id === listen.id).status === 'running');
+  const before = fs.readFileSync(file, 'utf8');
+  assert.equal((await choose({ agent: 'claude', key: 'effort', value: 'low', revision: changed.data.revision })).status, 409);
+  assert.equal((await reset(changed.data.revision)).status, 409);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  await request(`/api/jobs/${listen.id}/stop`, 'POST', {});
+  await until(async () => (await jobs()).find(j => j.id === listen.id).status === 'stopped');
+
+  // A reset Spar refuses leaves the file alone and is reported as failed.
+  fs.writeFileSync(file, '# fail-reset\n');
+  const failure = (await reset((await request(configUrl)).data.revision)).data;
+  const ended = await finished(failure.id);
+  assert.equal(ended.status, 'failed'); assert.equal(ended.exitCode, 1);
+  assert.match((await request(`/api/jobs/${failure.id}/log`)).data.output, /spar needs two agent CLIs/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '# fail-reset\n');
+});
+
 test('pausing a listener runs another command after it exits, then restarts it once', { timeout: 90000 }, async t => {
   const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'deck-pause-')));
   const root = path.join(temp, 'project'), dataDir = path.join(temp, 'data');

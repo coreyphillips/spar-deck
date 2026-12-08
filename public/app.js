@@ -35,62 +35,120 @@ let commandProject, commandPause = false, currentFolder, selectedLog, removeId, 
 const busyProjects = new Set();
 let configProject, configSnapshot, configBusy = false, configDiscardAction, configUpdateJob, configOutputJob;
 const configDirty = () => configSnapshot && $('#config-editor').value !== configSnapshot.editorContent;
+// Update and Reset are runs of spar init that rewrite spar.toml. The editor tracks either as { id, kind }.
+const configRunKind = job => job?.command !== 'init' ? null : job.args.includes('--force') ? 'reset' : job.args.includes('--update') ? 'update' : null;
+const CONFIG_RUNS = {
+  update: { label: 'Update Config', busy: 'Updating config...', started: 'Updating spar.toml. The file will reload when the command finishes.', done: 'Configuration updated and reloaded. Missing options are added as comments at their defaults.' },
+  reset: { label: 'Reset Config', busy: 'Resetting config...', started: 'Resetting spar.toml. The file will reload when the command finishes.', done: 'Configuration reset to what spar init writes now, and reloaded.' },
+};
+const setText = (selector, text) => { if ($(selector).textContent !== text) $(selector).textContent = text; };
+// Why the drop-downs cannot be used. Every reason but the last also holds for Update and Reset.
+function configReason(running) {
+  if (!configSnapshot || configBusy) return '';
+  if (configUpdateJob) return `Model and effort can be changed again when the ${configUpdateJob.kind} finishes.`;
+  if (!configSnapshot.exists) return 'Model, effort, Update Config, and Reset Config need an existing spar.toml.';
+  if (running) return 'Stop the active command to change model or effort, or to update or reset spar.toml.';
+  if (configDirty()) return 'Save or reload your edits to change model or effort, or to update or reset spar.toml.';
+  return configSnapshot.agentsError || '';
+}
 function configControls() {
   const running = configProject && isActive(latest(configProject));
+  const blocked = configBusy || !!configUpdateJob || !configSnapshot?.exists || running || !!configDirty();
   $('#config-editor').readOnly = configBusy || !!configUpdateJob || !configSnapshot;
   $('#save-config').disabled = configBusy || !!configUpdateJob || !configSnapshot || running || !configDirty();
   $('#reload-config').disabled = configBusy || !!configUpdateJob;
-  $('#update-config').disabled = configBusy || !!configUpdateJob || !configSnapshot?.exists || running || !!configDirty();
-  $('#update-config').textContent = configUpdateJob ? 'Updating config...' : 'Update config';
+  for (const kind of ['update', 'reset']) {
+    $(`#${kind}-config`).disabled = blocked;
+    setText(`#${kind}-config`, configUpdateJob?.kind === kind ? CONFIG_RUNS[kind].busy : CONFIG_RUNS[kind].label);
+  }
+  $$('#config-agents select').forEach(select => { select.disabled = blocked || !configSnapshot.agents; });
+  setText('#config-reason', configReason(running));
   $('#config-update-output').hidden = !configOutputJob;
+  setText('#config-update-output', `View ${configOutputJob?.kind || 'update'} output`);
   $('#config-active').hidden = !running;
   $('#stop-config-run').disabled = configBusy || !running || ['starting', 'stopping'].includes(latest(configProject)?.status);
   $('#config-dirty').textContent = configDirty() ? 'Unsaved changes' : 'No unsaved changes';
 }
 function configMessage(message, error = false) {
-  $('#config-message').textContent = message;
+  $('#config-status').textContent = message;
   $('#config-message').classList.toggle('error', error);
+}
+// Option values are indexes into the agent's choices, so any text, even an empty string, round-trips.
+function renderAgents() {
+  const agents = configSnapshot?.agents;
+  [0, 1].forEach(index => {
+    const agent = agents?.[index];
+    for (const key of ['model', 'effort']) {
+      const select = $(`#agent-${index}-${key}`), choices = agent?.[`${key}s`] || [];
+      $(`#agent-${index}-${key}-label`).textContent = agent ? `${agent.key} ${key}` : `${index ? 'Second' : 'First'} agent ${key}`;
+      select.innerHTML = '<option value="">CLI default</option>' + choices.map((value, i) => `<option value="${i}">${esc(value)}</option>`).join('');
+      select.value = agent?.[key] == null ? '' : String(choices.indexOf(agent[key]));
+    }
+  });
+}
+function showConfig(result) {
+  $('#config-editor').value = result.content;
+  configSnapshot = { ...result, editorContent: $('#config-editor').value };
+  renderAgents();
 }
 async function loadConfig() {
   configBusy = true; configControls(); configMessage('Loading spar.toml...');
   try {
-    const result = await api(`/api/projects/${configProject.id}/config`);
-    $('#config-editor').value = result.content;
-    configSnapshot = { ...result, editorContent: $('#config-editor').value };
-    configMessage(result.exists ? 'Loaded the project configuration.' : 'No spar.toml yet. Paste a configuration here, or close and use Initialize to generate one.');
+    showConfig(await api(`/api/projects/${configProject.id}/config`));
+    configMessage(configSnapshot.exists ? 'Loaded the project configuration.' : 'No spar.toml yet. Paste a configuration here, or close and use Initialize to generate one.');
     return true;
   } catch (error) { configMessage(error.message, true); }
   finally { configBusy = false; configControls(); }
 }
 async function openConfig(project) {
-  configProject = project; configSnapshot = null; $('#config-editor').value = '';
-  const update = state.jobs.find(j => j.projectId === project.id && j.command === 'init' && j.args.includes('--update'));
-  configUpdateJob = isActive(update) ? update.id : null; configOutputJob = update?.id;
+  configProject = project; configSnapshot = null; $('#config-editor').value = ''; renderAgents();
+  const run = state.jobs.find(j => j.projectId === project.id && configRunKind(j));
+  configOutputJob = run && { id: run.id, kind: configRunKind(run) };
+  configUpdateJob = isActive(run) ? configOutputJob : null;
   $('#config-project').textContent = project.name;
   $('#config-path').textContent = `${project.path}/spar.toml`;
   $('#config-dialog').showModal();
-  if (configUpdateJob) { configControls(); configMessage('Updating spar.toml. The file will reload when the command finishes.'); }
+  if (configUpdateJob) { configControls(); configMessage(CONFIG_RUNS[configUpdateJob.kind].started); }
   else await loadConfig();
 }
-async function updateConfig() {
+// Saves at once, like Update and Reset, which also act on the file on disk rather than the draft.
+async function chooseAgentOption(select) {
+  const agent = configSnapshot?.agents?.[select.dataset.agent], key = select.dataset.key;
+  if (!agent || configBusy) return;
+  const value = select.value === '' ? null : agent[`${key}s`][Number(select.value)];
+  const focused = document.activeElement === select;
+  configBusy = true; configControls(); configMessage(`Saving ${agent.key} ${key}...`);
+  try {
+    showConfig(await api(`/api/projects/${configProject.id}/config/agents`, 'PUT', { agent: agent.key, key, value, revision: configSnapshot.revision }));
+    configMessage(value === null ? `Saved. ${agent.key} uses its CLI's default ${key}.` : `Saved. ${agent.key} ${key} is ${value}. Use Doctor to check that the CLI accepts it.`);
+  } catch (error) { configMessage(error.message, true); renderAgents(); }
+  finally {
+    configBusy = false; configControls();
+    if (focused && !select.disabled) select.focus();
+  }
+}
+async function startConfigRun(kind) {
   if (configBusy || configUpdateJob || !configSnapshot?.exists || configDirty()) return;
   configBusy = true; configControls();
   try {
-    const job = await api('/api/jobs', 'POST', { projectId: configProject.id, command: 'init', flags: { update: true }, configRevision: configSnapshot.revision });
-    configUpdateJob = job.id; configOutputJob = job.id;
-    configMessage('Updating spar.toml. The file will reload when the command finishes.');
+    const job = kind === 'reset'
+      ? await api(`/api/projects/${configProject.id}/config/reset`, 'POST', { configRevision: configSnapshot.revision })
+      : await api('/api/jobs', 'POST', { projectId: configProject.id, command: 'init', flags: { update: true }, configRevision: configSnapshot.revision });
+    configUpdateJob = configOutputJob = { id: job.id, kind };
+    configMessage(CONFIG_RUNS[kind].started);
     await refresh(true);
   } catch (error) { configMessage(error.message, true); }
   finally { configBusy = false; configControls(); }
 }
 async function checkConfigUpdate() {
   if (!configUpdateJob || configBusy) return;
-  const job = state.jobs.find(j => j.id === configUpdateJob);
+  const job = state.jobs.find(j => j.id === configUpdateJob.id);
   if (!job || isActive(job)) return;
+  const { kind } = configUpdateJob;
   configUpdateJob = null;
   if (job.status === 'completed') {
-    if (await loadConfig()) configMessage('Configuration updated and reloaded. Missing options are added as comments at their defaults.');
-  } else configMessage(`Config update ${statusLabel(job).toLowerCase()}. View update output for details, then reload to inspect the file.`, true);
+    if (await loadConfig()) configMessage(CONFIG_RUNS[kind].done);
+  } else configMessage(`Config ${kind} ${statusLabel(job).toLowerCase()}. View ${kind} output for details, then reload to inspect the file.`, true);
 }
 function discardConfigThen(fn) {
   if (configBusy) return;
@@ -110,6 +168,7 @@ async function saveConfig() {
     if (configSnapshot.content.includes('\r\n') && !configSnapshot.content.replaceAll('\r\n', '').includes('\n')) content = content.replaceAll('\n', '\r\n');
     const result = await api(`/api/projects/${configProject.id}/config`, 'PUT', { content, revision: configSnapshot.revision });
     configSnapshot = { ...result, editorContent: $('#config-editor').value };
+    renderAgents();
     configMessage('Saved. TOML syntax checked. Use Doctor to check Spar settings and installed tools.');
     await refresh(true);
   } catch (error) { configMessage(error.message, true); }
@@ -395,8 +454,11 @@ document.addEventListener('click', event => {
 });
 $('#config-editor').addEventListener('input', configControls);
 $('#config-form').addEventListener('submit', event => { event.preventDefault(); saveConfig(); });
-$('#update-config').addEventListener('click', updateConfig);
-$('#config-update-output').addEventListener('click', () => action(() => openLogs(configOutputJob)));
+$('#update-config').addEventListener('click', () => startConfigRun('update'));
+$('#reset-config').addEventListener('click', () => { if (!$('#reset-config').disabled) $('#reset-config-dialog').showModal(); });
+$('#confirm-reset-config').addEventListener('click', () => { $('#reset-config-dialog').close(); startConfigRun('reset'); });
+$('#config-agents').addEventListener('change', event => { if (event.target.matches('select')) chooseAgentOption(event.target); });
+$('#config-update-output').addEventListener('click', () => action(() => openLogs(configOutputJob.id)));
 $('#reload-config').addEventListener('click', () => discardConfigThen(loadConfig));
 // Saving needs an idle project, so stopping from the editor also keeps a paused listener off.
 $('#stop-config-run').addEventListener('click', () => action(() => stop(latest(configProject), { cancelResume: true })));
