@@ -182,6 +182,13 @@ test('setAgentOption refuses layouts it cannot edit safely, and readAgents says 
   // A value spanning lines cannot be replaced or commented out line by line.
   assert.equal(readAgents(layouts[2]).agents[0].model, 'opus');
   for (const value of ['sonnet', null]) assert.throws(() => setAgentOption(layouts[2], 'a', 'model', value), /cannot change agents\.a\.model/);
+  // A quoted key is not a line it can find, so CLI default must not report success.
+  const quoted = '[agents.a]\npreset = "a"\n"model" = "sonnet"\n[agents.b]\npreset = "b"\n';
+  for (const value of ['opus', null]) assert.throws(() => setAgentOption(quoted, 'a', 'model', value), /cannot change agents\.a\.model/);
+  // A trailing comment after a value it cannot read is refused rather than dropped.
+  const triple = '[agents.a]\npreset = "a"\nmodel = """custom""" # keep this\n[agents.b]\npreset = "b"\n';
+  assert.throws(() => setAgentOption(triple, 'a', 'model', 'other'), /cannot change agents\.a\.model/);
+  assert.equal(setAgentOption(triple.replace(' # keep this', ''), 'a', 'model', 'other'), triple.replace('"""custom""" # keep this', '"other"'));
   assert.throws(() => setAgentOption(INIT, 'claude', 'timeout', 'x'), /cannot change/);
   assert.throws(() => setAgentOption(INIT, 'missing', 'model', 'x'), /cannot change/);
 });

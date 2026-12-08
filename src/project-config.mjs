@@ -184,13 +184,15 @@ export function configState(config) {
 }
 
 // Splits `"value" # note` into the value and what follows it, so a trailing comment survives.
+// Returns null when a comment may follow a value it cannot read, such as a triple-quoted one.
 function splitValue(rhs) {
   let end;
   if (rhs.startsWith('"')) { end = 1; while (end < rhs.length && rhs[end] !== '"') end += rhs[end] === '\\' ? 2 : 1; end++; }
   else if (rhs.startsWith("'")) end = rhs.indexOf("'", 1) + 1 || rhs.length;
   else end = rhs.search(/\s*(#|$)/);
   const rest = rhs.slice(end);
-  return /^\s*(#.*)?$/.test(rest) ? rest : '';
+  if (/^\s*(#.*)?$/.test(rest)) return rest;
+  return rest.includes('#') ? null : '';
 }
 
 // JSON string escapes are valid TOML basic-string escapes, except that TOML also requires DEL to be escaped.
@@ -207,11 +209,13 @@ export function setAgentOption(text, agent, option, value) {
   if (active.length > 1) throw refuse();
   const [current] = active;
   if (value === null) {
-    if (!current) return text;
-    lines[current.index].line = `${current.indent}# ${option} = ${current.rhs}`;
+    // With no line found, the check below still refuses a key set some other way, such as "model".
+    if (current) lines[current.index].line = `${current.indent}# ${option} = ${current.rhs}`;
   } else {
     const target = current || commented[0];
-    if (target) lines[target.index].line = `${target.indent}${option} = ${tomlString(value)}${splitValue(target.rhs)}`;
+    const rest = target && splitValue(target.rhs);
+    if (rest === null) throw refuse();
+    if (target) lines[target.index].line = `${target.indent}${option} = ${tomlString(value)}${rest}`;
     else {
       const preset = lines.findIndex((l, i) => i >= region.start && i < region.end && l.top && /^\s*preset\s*=/.test(l.line));
       const after = preset < 0 ? region.start - 1 : preset;
