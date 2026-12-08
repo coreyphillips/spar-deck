@@ -45,8 +45,9 @@ function run(file, args, cwd) {
 const steps = [
   ['stopping', 'Stopping listeners.', waitForListeners],
   ['spar', 'Installing Spar.', () => run(request.cargo, ['install', 'spar-cli', '--force'], os.homedir())],
-  // A fast-forward never rewrites local commits, and Git refuses rather than overwrite untracked files.
-  ['deck', 'Updating Spar Deck.', () => run('git', ['-C', request.checkout, 'merge', '--ff-only', request.target], request.checkout)],
+  // A fast-forward never rewrites local commits. Git refuses to overwrite untracked files, but by
+  // default it overwrites ignored ones, such as spar.toml when Spar excludes it.
+  ['deck', 'Updating Spar Deck.', () => run('git', ['-C', request.checkout, 'merge', '--ff-only', '--no-overwrite-ignore', request.target], request.checkout)],
   ['npm', 'Installing Spar Deck’s dependencies.', () => run(request.npm, ['ci'], request.checkout)],
 ];
 for (const [step, label, action] of steps) {
