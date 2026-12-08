@@ -47,3 +47,14 @@ button.config-state{border:0;background:var(--purple-soft);border-radius:5px;pad
 /* The card path opens the folder in Finder. It keeps its text styling and gets the deck's focus ring. */
 .card-path{cursor:pointer}
 .card-path:focus-visible{outline:3px solid #b9aef1;outline-offset:3px}
+
+/* Check for Updates in the About dialog. */
+.about-update{margin:8px 0 4px;padding:14px;border:1px solid var(--line);border-radius:9px;background:#fcfbfe}
+.about-update p,.about-update ul{margin:0 0 10px}
+.about-update h3{margin:0 0 6px}
+.about-update ul{padding-left:18px}
+.about-update .pause-notice{color:#86551e}
+.about-update summary{cursor:pointer;margin-bottom:8px}
+.update-message.error{color:var(--red)}
+.update-output{margin:0 0 4px;background:#20212c;color:#c6c5d5;border-radius:7px;padding:12px;font:10px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto}
+.update-buttons{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}

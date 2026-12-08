@@ -12,9 +12,27 @@ import { processTable, processTableAsync } from './process-tree.mjs';
 import { readConfig, writeConfig, configState, writeAgentOption } from './project-config.mjs';
 import { readFollowupCount } from './followups.mjs';
 import { githubBranchUrl } from './remote.mjs';
+import { findExecutable, checkCheckout } from './update.mjs';
 const execute = promisify(execFile);
 const source = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(source, '../public');
+const SERVICE = 'local.spar-deck';
+// Starts a replacement server once the old one has exited and freed the port. It runs as an
+// inline script so it does not depend on files the update just replaced.
+const RELAUNCH = `const [pid, node, entry] = process.argv.slice(1);
+const alive = () => { try { process.kill(Number(pid), 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+const began = Date.now();
+const wait = () => alive() && Date.now() - began < 30000 ? setTimeout(wait, 100) : require('node:child_process').spawn(node, [entry], { detached: true, stdio: 'inherit' }).unref();
+wait();`;
+// Compares launchd's process for the login service with this one.
+async function serverMode() {
+  if (process.platform !== 'darwin') return 'detached';
+  try {
+    const { stdout } = await execute('/bin/launchctl', ['print', `gui/${process.getuid()}/${SERVICE}`], { timeout: 5000 });
+    if (Number(stdout.match(/^\s*pid = (\d+)/m)?.[1]) === process.pid) return 'service';
+  } catch {}
+  return 'detached';
+}
 async function openInFinder(directory) {
   if (process.platform !== 'darwin') throw new Error('Opening a project folder works only on macOS, where Finder is available.');
   try { await execute('open', [directory], { timeout: 10000 }); }
@@ -26,6 +44,14 @@ export async function createDeck(options = {}) {
   const root = fs.realpathSync(options.root || process.env.SPAR_DECK_ROOT || path.join(os.homedir(), 'Documents'));
   const binary = options.binary || process.env.SPAR_BIN || 'spar';
   const openFolder = options.openFolder || openInFinder;
+  const checkout = path.resolve(options.checkout || path.join(source, '..'));
+  const cargoCommand = options.cargo || 'cargo';
+  // Prefer the npm installed beside this Node, which launchd's captured PATH may not list first.
+  const bundledNpm = path.join(path.dirname(process.execPath), 'npm');
+  const npmCommand = options.npm || (fs.existsSync(bundledNpm) ? bundledNpm : 'npm');
+  const restart = options.restart || restartServer;
+  // Tells this process apart from the one that asked for a restart, including in tests that reuse a process.
+  const instance = id(), serverStarted = Date.now();
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const stateFile = path.join(dataDir, 'deck.json');
   let state = readJSON(stateFile, { version: 1, projects: [], jobs: [] });
@@ -33,7 +59,8 @@ export async function createDeck(options = {}) {
   const token = crypto.randomBytes(32).toString('hex');
   const save = () => atomicJSON(stateFile, state);
   let version = 'Unavailable';
-  try { version = (await execute(binary, ['--version'], { timeout: 4000 })).stdout.trim(); } catch {}
+  const readVersion = async () => { try { version = (await execute(binary, ['--version'], { timeout: 4000 })).stdout.trim(); } catch { version = 'Unavailable'; } };
+  await readVersion();
   // Tests inject a synchronous reader, which also serves the asynchronous path.
   const readTable = options.processTable || processTable;
   const readTableAsync = options.processTable || processTableAsync;
@@ -114,7 +141,7 @@ export async function createDeck(options = {}) {
   }
   async function snapshot() {
     const [projects, jobs] = await Promise.all([Promise.all(state.projects.map(metadata)), viewsAsync(state.jobs)]);
-    return { token, root, version, commands: COMMANDS, projects, jobs: jobs.reverse(), dataDir };
+    return { token, root, version, commands: COMMANDS, projects, jobs: jobs.reverse(), dataDir, update: updateView() };
   }
   async function body(req, limit = 20000) {
     const buffers = []; let length = 0;
@@ -130,6 +157,7 @@ export async function createDeck(options = {}) {
   // Called before any check that requires an idle project, so a command that has just finished
   // hands the project back to its listener before anything else can claim it.
   function requireIdle(project, message) {
+    requireNoUpdate();
     resumeListeners(project.id);
     if (awaitingResume(project.id)) throw conflict('Listen is waiting to restart when this project’s command finishes. Stop the command, or cancel the restart, first.');
     if (message && activeJobs(project.id).length) throw conflict(message);
@@ -219,7 +247,155 @@ export async function createDeck(options = {}) {
     }
     if (changed) save();
   }
-  function tick() { try { resumeListeners(); } catch (error) { console.error(`Could not restart a paused listener: ${error.message}`); } }
+  function tick() {
+    try { resumeListeners(); } catch (error) { console.error(`Could not restart a paused listener: ${error.message}`); }
+    try { updateTick(); } catch (error) { console.error(`Could not advance the update: ${error.message}`); }
+  }
+  // Updating Spar and Spar Deck. A detached updater stops for every running listener, installs Spar,
+  // fast-forwards this checkout, and runs npm ci. This server then restarts itself, and the server that
+  // comes up starts each listener once from the record in deck.json.
+  const updateFolder = path.join(dataDir, 'update');
+  let updateChecking = false;
+  const updating = () => ['running', 'restarting'].includes(state.update?.status) || !!state.update?.listeners.some(l => l.status === 'pending');
+  function requireNoUpdate() { if (updating()) throw conflict('Spar and Spar Deck are updating. Try again when the update finishes.'); }
+  function updaterStatus() {
+    const status = readJSON(path.join(updateFolder, 'status.json'), null);
+    if (status?.id !== state.update.id) return { status: 'failed', error: 'The update process did not start.' };
+    // A stale heartbeat alone does not end the update: a paused or killed updater can leave cargo, git or npm running.
+    if (status.status === 'running' && Date.now() - status.heartbeat > 12000 && !groupAlive(state.update.pid)) return { ...status, status: 'failed', error: 'The update process stopped responding before it finished.' };
+    return status;
+  }
+  // The updater is spawned detached, so it leads a process group that also holds the commands it runs.
+  function groupAlive(pid) {
+    if (!pid) return false;
+    try { process.kill(-pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+  }
+  function updateView() {
+    if (!state.update) return null;
+    const { listeners, ...update } = state.update;
+    return { ...update, step: update.status === 'running' ? updaterStatus().step : update.step, listeners: listeners.map(({ args, ...l }) => ({ ...l, command: `spar ${args.join(' ')}` })) };
+  }
+  // Everything that can refuse an update. Nothing has stopped when one of these throws.
+  function updateBlockers() {
+    requireNoUpdate();
+    resumeListeners();
+    if (state.jobs.some(j => j.resume?.status === 'pending')) throw conflict('Listen is waiting to restart after another command. Let it restart, or cancel the restart from its card, first.');
+    const listeners = [];
+    for (const job of views(state.jobs).filter(j => ACTIVE.has(j.status))) {
+      if (job.command !== 'listen') throw conflict(`${job.projectName} is running spar ${job.command}. Let it finish or stop it before updating.`);
+      if (job.status !== 'running') throw conflict(`Listen for ${job.projectName} is ${job.status === 'unresponsive' ? 'not responding and needs attention' : job.status}. Try again once it is running or stopped.`);
+      // A one-shot listener exits on its own. Restarting it would poll again.
+      if (job.args.includes('--once')) throw conflict(`Listen for ${job.projectName} was started with Poll once, so it cannot be restarted after the update. Let it finish or stop it first.`);
+      listeners.push({ projectId: job.projectId, projectName: job.projectName, listenerId: job.id, args: job.args });
+    }
+    return listeners;
+  }
+  async function planUpdate() {
+    updateBlockers();
+    const cargo = findExecutable(cargoCommand);
+    if (!cargo) throw conflict(`cargo is not on the web server’s PATH, so Spar cannot be installed. If Deck runs as the login service, run npm run service:install from a terminal where cargo works, then try again.`);
+    const npm = findExecutable(npmCommand);
+    if (!npm) throw conflict('npm is not on the web server’s PATH, so Spar Deck’s dependencies cannot be installed.');
+    const git = await checkCheckout(checkout);
+    // Fetching takes a moment, so check again for anything that started meanwhile.
+    const listeners = updateBlockers();
+    const warnings = [];
+    if (binary !== 'spar') warnings.push(`Deck runs Spar from ${binary} (SPAR_BIN). cargo install updates the Spar in Cargo’s bin folder, so Deck keeps running ${binary} unless that is the same file.`);
+    return { ...git, cargo, npm, listeners, warnings };
+  }
+  async function startUpdate() {
+    const mode = options.restart ? 'custom' : await serverMode();
+    // Nothing awaits between the last check in planUpdate and saving the record, so no run can start in between.
+    const plan = await planUpdate();
+    const updateId = id(), startedAt = new Date().toISOString();
+    fs.mkdirSync(updateFolder, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(updateFolder, 'output.log'), `[deck] Update started ${startedAt}.\n[deck] Spar Deck ${plan.branch} moves from ${plan.head.slice(0, 7)} to ${plan.upstream} ${plan.target.slice(0, 7)}.\n${plan.warnings.map(w => `[deck] ${w}\n`).join('')}`, { mode: 0o600 });
+    atomicJSON(path.join(updateFolder, 'request.json'), { id: updateId, cargo: plan.cargo, npm: plan.npm, checkout, target: plan.target, listeners: plan.listeners });
+    atomicJSON(path.join(updateFolder, 'status.json'), { id: updateId, status: 'running', step: 'stopping', startedAt, heartbeat: Date.now() });
+    state.update = { id: updateId, status: 'running', step: 'stopping', startedAt, restart: mode, from: plan.head, to: plan.target, listeners: plan.listeners.map(l => ({ ...l, status: 'pending' })) };
+    save();
+    await Promise.allSettled(plan.listeners.map(async ({ listenerId }) => {
+      const listener = state.jobs.find(j => j.id === listenerId);
+      try { fs.appendFileSync(path.join(dataDir, 'jobs', listenerId, 'output.log'), '\n[deck] Stopping Listen to update Spar and Spar Deck. Deck starts it again with the same options when the update finishes.\n', { mode: 0o600 }); } catch {}
+      // A listener that never gets the stop fails the updater's wait, and the update stops there.
+      await stopJob(listener);
+    }));
+    const updater = spawn(process.execPath, [path.join(source, 'updater.mjs'), dataDir], { detached: true, stdio: 'ignore', env: process.env });
+    updater.on('error', error => atomicJSON(path.join(updateFolder, 'status.json'), { id: updateId, status: 'failed', step: 'stopping', error: error.message, heartbeat: Date.now(), endedAt: new Date().toISOString() }));
+    updater.unref();
+    state.update.pid = updater.pid; save();
+    return updateView();
+  }
+  function finishUpdate(status, error, step) {
+    Object.assign(state.update, { status, endedAt: new Date().toISOString() }, error ? { error, step: step || state.update.step } : {});
+    save();
+    // Spar may have been replaced even when a later step failed.
+    void readVersion();
+  }
+  // Only the web server writes deck.json, so the updater reports through its status file and this
+  // timer moves the update along. It runs only once the port is bound.
+  function updateTick() {
+    const update = state.update;
+    if (!update) return;
+    if (update.status === 'running') {
+      const status = updaterStatus();
+      if (status.status === 'failed') finishUpdate('failed', status.error, status.step);
+      else if (status.status === 'ready') {
+        // A server that started after the update finished already runs the new code.
+        if (Date.parse(status.endedAt) < serverStarted) finishUpdate('completed');
+        else {
+          Object.assign(update, { status: 'restarting', step: 'restart', restartedBy: instance, restartAt: new Date().toISOString() });
+          save();
+          Promise.resolve().then(() => restart(update.restart)).catch(error => {
+            if (state.update === update && update.status === 'restarting') finishUpdate('failed', `The web server could not restart: ${error.message}`, 'restart');
+          });
+        }
+      }
+    } else if (update.status === 'restarting') {
+      if (update.restartedBy !== instance) finishUpdate('completed');
+      else if (Date.now() - Date.parse(update.restartAt) > 60000) finishUpdate('failed', 'The web server did not restart within a minute. Restart it by hand to run the updated Spar Deck.', 'restart');
+    }
+    if (['completed', 'failed'].includes(update.status)) resumeAfterUpdate(update);
+  }
+  // Each listener starts once per update. Its record is marked started in the same write as its new run.
+  function resumeAfterUpdate(update) {
+    let changed = false;
+    for (const entry of update.listeners) {
+      if (entry.status !== 'pending') continue;
+      const listener = state.jobs.find(j => j.id === entry.listenerId);
+      const view = listener && jobView(listener);
+      // Only a listener still shutting down is worth waiting for. One that never took the stop may stay
+      // active indefinitely, and its pending record would keep every project locked.
+      if (view?.status === 'stopping') continue;
+      const project = state.projects.find(p => p.id === entry.projectId);
+      if (!project || view?.status !== 'stopped') {
+        const reason = ACTIVE.has(view?.status) ? `Listen did not stop for the update and is still ${view.status}.` : `Listen ended as ${view?.status || 'missing'} instead of stopping cleanly.`;
+        Object.assign(entry, { status: 'skipped', reason: project ? reason : 'The card was removed.' });
+        changed = true; continue;
+      }
+      if (activeJobs(project.id).length) continue;
+      entry.status = 'started';
+      try {
+        resolveDirectory(root, project.path);
+        const note = update.status === 'completed' ? 'Restarting Listen after Deck updated Spar and Spar Deck.' : `Restarting Listen after a Deck update that failed: ${update.error}`;
+        entry.jobId = launch(project, 'listen', entry.args, { request: { note } }).id;
+      } catch (error) { Object.assign(entry, { status: 'failed', error: error.message }); }
+      changed = true;
+    }
+    if (changed) save();
+  }
+  // Under the login service launchd starts the new server. A server started from a terminal has no
+  // supervisor, so a detached helper starts its replacement, logging where the service would.
+  function restartServer(mode) {
+    if (mode === 'service') {
+      spawn('/bin/launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${SERVICE}`], { detached: true, stdio: 'ignore' }).unref();
+      return;
+    }
+    const out = fs.openSync(path.join(dataDir, 'service.log'), 'a'), err = fs.openSync(path.join(dataDir, 'service-error.log'), 'a');
+    spawn(process.execPath, ['-e', RELAUNCH, String(process.pid), process.execPath, path.join(source, 'server.mjs')], { cwd: checkout, detached: true, stdio: ['ignore', out, err], env: process.env }).unref();
+    fs.closeSync(out); fs.closeSync(err);
+    setTimeout(() => process.exit(0), 250);
+  }
   let resumeTimer;
   function reply(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); }
   const server = http.createServer(async (req, res) => {
@@ -294,6 +470,18 @@ export async function createDeck(options = {}) {
         const project = projectById(projectMatch[1]);
         requireIdle(project, 'Stop the active command before removing this card.');
         state.projects = state.projects.filter(p => p.id !== project.id); save(); return reply(res, 200, { ok: true });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/update') return reply(res, 200, { update: updateView(), output: tailFile(path.join(updateFolder, 'output.log')) });
+      if (req.method === 'POST' && ['/api/update', '/api/update/check'].includes(url.pathname)) {
+        await body(req);
+        requireNoUpdate();
+        if (updateChecking) throw conflict('Spar Deck is already checking for updates.');
+        updateChecking = true;
+        try {
+          if (url.pathname === '/api/update') return reply(res, 202, await startUpdate());
+          const { listeners, branch, upstream, commits, warnings } = await planUpdate();
+          return reply(res, 200, { listeners: listeners.map(l => ({ projectName: l.projectName, command: `spar ${l.args.join(' ')}` })), branch, upstream, commits, warnings });
+        } finally { updateChecking = false; }
       }
       if (req.method === 'POST' && url.pathname === '/api/jobs') {
         const input = await body(req); const job = startJob(projectById(input.projectId), input);
