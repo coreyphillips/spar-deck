@@ -151,14 +151,37 @@ Above the text are a model and an effort drop-down for each of the project's two
 agents, labelled with the agent key, such as **claude model** and **codex effort**.
 
 - Each list starts with **CLI default**, then the choices `spar init` wrote as
-  comments in that agent's `[agents.NAME]` table, in Spar's order. The value set in
-  the file is always listed and selected, even if it is not one of them. Spar calls
-  these lists hints: the CLI decides which models your account can use.
+  comments, in Spar's order. Spar calls these lists hints: the CLI decides which
+  models your account can use.
+- The model list has one group per preset found in the file, labelled with the
+  preset name. The agent's current preset comes first, then the rest in file order.
+  The hints in an `[agents.NAME]` table belong to the preset `NAME`, and the
+  other presets come from the block Spar writes at the end of the file, headed
+  `# Other built-in presets for either agent or a fallback`. A file from Spar
+  0.4.43 lists `claude`, `codex`, `cursor`, `gemini`, `gemini-agy` and `grok`. A
+  file without that block lists only its own agents' presets, and the editor
+  suggests **Update Config**, which adds the block.
+- The effort list holds the efforts of the agent's current preset only. `gemini`,
+  for example, has none, so it offers only **CLI default**.
+- The value set in the file is always listed and selected under the agent's
+  current preset, even if it is not one of the hints.
+- Deck also offers a few models newer than the installed Spar's hints, after
+  them. For now that is `gpt-6.2-sol` under `codex`. The proper fix is in Spar's
+  `codex` preset, and Deck drops the entry once Spar lists it.
 - Choosing a value saves it to `spar.toml` at once. Deck sets `model` or `effort` in
   that agent's table, uncommenting Spar's `# model = ...` line when there is one, and
   the editor shows the new file. **CLI default** comments the line out again.
   Nothing else changes: not the fallback table, `[loop.effort_schedule]`, other
   comments, key order, line endings, or file permissions.
+- Choosing a model from another preset switches that agent to the other preset's
+  CLI, after you confirm. That CLI's own sign-in and billing then apply. Deck sets
+  `preset` and `model` and comments out `effort`, because effort values differ
+  between CLIs. The `[agents.NAME]` header stays, so `first_implementor`,
+  `--first` and `--next` still name the agent the same way. The fallback table and
+  the rest of the file are left as they are. Deck refuses the switch when the
+  table sets anything besides `preset`, `model`, `effort`, `timeout` and
+  `fallback`, such as `command`, since Spar applies those on top of the preset.
+  Use **Doctor** afterwards to check that the CLI is installed.
 - When `[loop.effort_schedule]` sets an effort for a kind of call, it wins over the
   agent's effort for that call.
 - The drop-downs are unavailable while the draft has unsaved edits, a command is
