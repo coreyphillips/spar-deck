@@ -283,6 +283,9 @@ test('config reset runs spar init --force as a job, and drop-downs change one ag
     '[agents.codex]', 'preset = "codex"', '', '# model = "gpt-6.1-sol"', '',
     '[agents.codex.fallback]', 'preset = "grok"', 'model = "grok-4.7"', '',
     '[loop]', '# Kept as written.', 'max_rounds = 3', '',
+    '# Other built-in presets for either agent or a fallback', '',
+    '# preset = "grok"', '', "# Omit model to use the CLI's own default. One of: grok-4.7 | grok-4.6.", '# model = "grok-4.7"', '',
+    "# Omit effort to use the CLI's own default. One of: high | low.", '# effort = "high"', '',
   ].join('\n');
   fs.writeFileSync(path.join(temp, 'generated.toml'), generated);
   // Listen stays up so a command can be active. Anything else but `init --force` exits 9.
@@ -335,18 +338,30 @@ else { fs.copyFileSync(${JSON.stringify(path.join(temp, 'generated.toml'))}, 'sp
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'jobs', job.id, 'request.json'), 'utf8')), { cwd: root, binary: fake, args: ['init', '--force'] });
   config = (await request(configUrl)).data;
   assert.equal(config.content, generated);
+  const claudeModels = { preset: 'claude', values: ['opus', 'fable', 'sonnet'] }, grokModels = { preset: 'grok', values: ['grok-4.7', 'grok-4.6'] };
+  const codexModels = { preset: 'codex', values: ['gpt-6.1-sol', 'gpt-6.2-sol'] };
   assert.deepEqual(config.agents, [
-    { key: 'claude', model: null, effort: null, models: ['opus', 'fable', 'sonnet'], efforts: ['high', 'low'] },
-    { key: 'codex', model: null, effort: null, models: ['gpt-6.1-sol'], efforts: [] },
+    { key: 'claude', preset: 'claude', model: null, effort: null, models: [claudeModels, codexModels, grokModels], efforts: ['high', 'low'] },
+    { key: 'codex', preset: 'codex', model: null, effort: null, models: [codexModels, claudeModels, grokModels], efforts: [] },
   ]);
 
   // A drop-down change writes one key, keeps the file mode, and returns the new file.
   fs.chmodSync(file, 0o640);
   const choose = (body, headers) => request(`${configUrl}/agents`, 'PUT', body, headers);
   assert.equal((await choose({ agent: 'claude', key: 'model', value: 'fable', revision: config.revision }, { 'X-Deck-Token': '' })).status, 403);
-  for (const body of [{ agent: 'claude', key: 'model', value: 'gpt-6.1-sol' }, { agent: 'claude', key: 'model', value: 'grok-4.7' }, { agent: 'claude', key: 'model' }, { agent: 'claude', key: 'timeout', value: 'opus' }, { agent: 'grok', key: 'model', value: 'opus' }, { agent: 'codex', key: 'effort', value: 'high' }]) {
-    assert.equal((await choose({ ...body, revision: config.revision })).status, 400, JSON.stringify(body));
+  // Another preset's model needs its preset, and a preset only takes its own models.
+  for (const body of [
+    { agent: 'claude', key: 'model', value: 'gpt-6.1-sol' }, { agent: 'claude', key: 'model', value: 'grok-4.7' }, { agent: 'claude', key: 'model' },
+    { agent: 'claude', key: 'timeout', value: 'opus' }, { agent: 'grok', key: 'model', value: 'opus' }, { agent: 'codex', key: 'effort', value: 'high' },
+    { agent: 'claude', key: 'model', value: 'grok-4.7', preset: 'codex' }, { agent: 'claude', key: 'model', value: 'grok-9', preset: 'grok' },
+    { agent: 'claude', key: 'model', value: null, preset: 'grok' }, { agent: 'claude', key: 'effort', value: 'high', preset: 'grok' },
+    { agent: 'claude', key: 'model', value: 'opus', preset: 'codex' }, { agent: 'claude', key: 'model', value: 'grok-4.7', preset: 'aider' },
+  ]) {
+    const refused = await choose({ ...body, revision: config.revision });
+    assert.equal(refused.status, 400, JSON.stringify(body));
+    assert.match(refused.data.error, /Choose|choose/, JSON.stringify(body));
   }
+  assert.equal(fs.readFileSync(file, 'utf8'), generated, 'a refused choice leaves the file alone');
   let changed = await choose({ agent: 'claude', key: 'model', value: 'fable', revision: config.revision });
   assert.equal(changed.status, 200);
   assert.equal(fs.readFileSync(file, 'utf8'), generated.replace('# model = "opus"', 'model = "fable"'));
@@ -360,11 +375,29 @@ else { fs.copyFileSync(${JSON.stringify(path.join(temp, 'generated.toml'))}, 'sp
   assert.equal(fs.readFileSync(file, 'utf8'), generated.replace('# model = "opus"', '# model = "fable"').replace('# model = "gpt-6.1-sol"', 'model = "gpt-6.1-sol"'));
   assert.equal(changed.data.agents[0].model, null);
   assert.equal(changed.data.agents[1].model, 'gpt-6.1-sol');
+  // A model newer than Spar's hints is offered for codex and changes only the model line.
+  let before = fs.readFileSync(file, 'utf8');
+  changed = await choose({ agent: 'codex', key: 'model', value: 'gpt-6.2-sol', revision: changed.data.revision });
+  assert.equal(changed.status, 200);
+  assert.equal(fs.readFileSync(file, 'utf8'), before.replace('model = "gpt-6.1-sol"', 'model = "gpt-6.2-sol"'));
+  // Another preset's model switches the agent's CLI and clears its effort, under the same table header.
+  changed = await choose({ agent: 'claude', key: 'effort', value: 'low', revision: changed.data.revision });
+  before = fs.readFileSync(file, 'utf8');
+  changed = await choose({ agent: 'claude', key: 'model', value: 'grok-4.7', preset: 'grok', revision: changed.data.revision });
+  assert.equal(changed.status, 200);
+  assert.equal(fs.readFileSync(file, 'utf8'), before.replace('preset = "claude"', 'preset = "grok"').replace('# model = "fable"', 'model = "grok-4.7"').replace('effort = "low"', '# effort = "low"'));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+  // codex has no hint comment, and its commented model is now set, so only the supplement is left to offer.
+  assert.deepEqual(changed.data.agents[0], { key: 'claude', preset: 'grok', model: 'grok-4.7', effort: null, models: [grokModels, claudeModels, { preset: 'codex', values: ['gpt-6.2-sol'] }], efforts: ['high', 'low'] });
+  // Choosing the agent's own preset by name is a same-preset choice.
+  changed = await choose({ agent: 'claude', key: 'model', value: 'grok-4.6', preset: 'grok', revision: changed.data.revision });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.data.agents[0].model, 'grok-4.6');
 
   // An active command blocks drop-downs and Reset.
   const listen = (await request('/api/jobs', 'POST', { projectId: project.id, command: 'listen' })).data;
   await until(async () => (await jobs()).find(j => j.id === listen.id).status === 'running');
-  const before = fs.readFileSync(file, 'utf8');
+  before = fs.readFileSync(file, 'utf8');
   assert.equal((await choose({ agent: 'claude', key: 'effort', value: 'low', revision: changed.data.revision })).status, 409);
   assert.equal((await reset(changed.data.revision)).status, 409);
   assert.equal(fs.readFileSync(file, 'utf8'), before);

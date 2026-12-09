@@ -33,7 +33,7 @@ const activeStatuses = new Set(['starting', 'running', 'stopping', 'unresponsive
 let state = { projects: [], jobs: [], commands: {} }, filter = 'all', view = 'projects', query = '', signature = '', connected = false;
 let commandProject, commandPause = false, currentFolder, selectedLog, removeId, draggedId, toastTimer, refreshing = false;
 const busyProjects = new Set();
-let configProject, configSnapshot, configBusy = false, configDiscardAction, configUpdateJob, configOutputJob;
+let configProject, configSnapshot, configBusy = false, configDiscardAction, configUpdateJob, configOutputJob, configSwitch;
 const configDirty = () => configSnapshot && $('#config-editor').value !== configSnapshot.editorContent;
 // Update and Reset are runs of spar init that rewrite spar.toml. The editor tracks either as { id, kind }.
 const configRunKind = job => job?.command !== 'init' ? null : job.args.includes('--force') ? 'reset' : job.args.includes('--update') ? 'update' : null;
@@ -42,14 +42,15 @@ const CONFIG_RUNS = {
   reset: { label: 'Reset Config', busy: 'Resetting config...', started: 'Resetting spar.toml. The file will reload when the command finishes.', done: 'Configuration reset to what spar init writes now, and reloaded.' },
 };
 const setText = (selector, text) => { if ($(selector).textContent !== text) $(selector).textContent = text; };
-// Why the drop-downs cannot be used. Every reason but the last also holds for Update and Reset.
+// Why the drop-downs cannot be used. Every reason but the last two also holds for Update and Reset.
+// The note says what Update Config would add to the lists.
 function configReason(running) {
   if (!configSnapshot || configBusy) return '';
   if (configUpdateJob) return `Model and effort can be changed again when the ${configUpdateJob.kind} finishes.`;
   if (!configSnapshot.exists) return 'Model, effort, Update Config, and Reset Config need an existing spar.toml.';
   if (running) return 'Stop the active command to change model or effort, or to update or reset spar.toml.';
   if (configDirty()) return 'Save or reload your edits to change model or effort, or to update or reset spar.toml.';
-  return configSnapshot.agentsError || '';
+  return configSnapshot.agentsError || configSnapshot.agentsNote || '';
 }
 function configControls() {
   const running = configProject && isActive(latest(configProject));
@@ -74,17 +75,28 @@ function configMessage(message, error = false) {
   $('#config-message').classList.toggle('error', error);
 }
 // Option values are indexes into the agent's choices, so any text, even an empty string, round-trips.
+// Models come in one group per preset, the agent's own first, so a model value is "group:index".
 function renderAgents() {
   const agents = configSnapshot?.agents;
   [0, 1].forEach(index => {
     const agent = agents?.[index];
     for (const key of ['model', 'effort']) {
-      const select = $(`#agent-${index}-${key}`), choices = agent?.[`${key}s`] || [];
+      const select = $(`#agent-${index}-${key}`);
       $(`#agent-${index}-${key}-label`).textContent = agent ? `${agent.key} ${key}` : `${index ? 'Second' : 'First'} agent ${key}`;
-      select.innerHTML = '<option value="">CLI default</option>' + choices.map((value, i) => `<option value="${i}">${esc(value)}</option>`).join('');
-      select.value = agent?.[key] == null ? '' : String(choices.indexOf(agent[key]));
+      const options = (values, group) => values.map((value, i) => `<option value="${group}${i}">${esc(value)}</option>`).join('');
+      select.innerHTML = '<option value="">CLI default</option>' + (key === 'effort' ? options(agent?.efforts || [], '')
+        : (agent?.models || []).map((group, g) => group.values.length ? `<optgroup label="${esc(group.preset)}">${options(group.values, `${g}:`)}</optgroup>` : '').join(''));
+      const current = agent?.[key];
+      select.value = current == null ? '' : key === 'effort' ? String(agent.efforts.indexOf(current)) : `0:${agent.models[0].values.indexOf(current)}`;
     }
   });
+}
+// Reads a drop-down's choice as { value, preset }, where preset is set only for another preset's model.
+function agentChoice(agent, select) {
+  if (select.value === '') return { value: null };
+  if (select.dataset.key === 'effort') return { value: agent.efforts[Number(select.value)] };
+  const [g, i] = select.value.split(':').map(Number), group = agent.models[g];
+  return { value: group.values[i], ...(g > 0 ? { preset: group.preset } : {}) };
 }
 function showConfig(result) {
   $('#config-editor').value = result.content;
@@ -112,15 +124,24 @@ async function openConfig(project) {
   else await loadConfig();
 }
 // Saves at once, like Update and Reset, which also act on the file on disk rather than the draft.
-async function chooseAgentOption(select) {
-  const agent = configSnapshot?.agents?.[select.dataset.agent], key = select.dataset.key;
+// A model from another preset changes the agent's CLI, so that waits for a confirmation.
+function chooseAgentOption(select) {
+  const agent = configSnapshot?.agents?.[select.dataset.agent];
   if (!agent || configBusy) return;
-  const value = select.value === '' ? null : agent[`${key}s`][Number(select.value)];
-  const focused = document.activeElement === select;
-  configBusy = true; configControls(); configMessage(`Saving ${agent.key} ${key}...`);
+  const choice = agentChoice(agent, select);
+  if (choice.preset === undefined) return saveAgentOption(select, agent, choice);
+  configSwitch = { select, agent, choice };
+  setText('#switch-preset-title', `Switch ${agent.key} to ${choice.preset}?`);
+  setText('#switch-preset-description', `${agent.key} will run the ${choice.preset} CLI with ${choice.value}, instead of ${agent.preset}. Its effort goes back to the CLI default. Sign-in and billing follow the ${choice.preset} CLI.`);
+  $('#switch-preset-dialog').showModal();
+}
+async function saveAgentOption(select, agent, { value, preset }) {
+  const key = select.dataset.key, focused = document.activeElement === select || preset !== undefined;
+  configBusy = true; configControls(); configMessage(preset === undefined ? `Saving ${agent.key} ${key}...` : `Switching ${agent.key} to ${preset}...`);
   try {
-    showConfig(await api(`/api/projects/${configProject.id}/config/agents`, 'PUT', { agent: agent.key, key, value, revision: configSnapshot.revision }));
-    configMessage(value === null ? `Saved. ${agent.key} uses its CLI's default ${key}.` : `Saved. ${agent.key} ${key} is ${value}. Use Doctor to check that the CLI accepts it.`);
+    showConfig(await api(`/api/projects/${configProject.id}/config/agents`, 'PUT', { agent: agent.key, key, value, ...(preset === undefined ? {} : { preset }), revision: configSnapshot.revision }));
+    configMessage(preset !== undefined ? `Saved. ${agent.key} now uses the ${preset} preset with model ${value}, and its CLI's default effort. Use Doctor to check that the ${preset} CLI is installed and accepts it.`
+      : value === null ? `Saved. ${agent.key} uses its CLI's default ${key}.` : `Saved. ${agent.key} ${key} is ${value}. Use Doctor to check that the CLI accepts it.`);
   } catch (error) { configMessage(error.message, true); renderAgents(); }
   finally {
     configBusy = false; configControls();
@@ -538,6 +559,13 @@ $('#update-config').addEventListener('click', () => startConfigRun('update'));
 $('#reset-config').addEventListener('click', () => { if (!$('#reset-config').disabled) $('#reset-config-dialog').showModal(); });
 $('#confirm-reset-config').addEventListener('click', () => { $('#reset-config-dialog').close(); startConfigRun('reset'); });
 $('#config-agents').addEventListener('change', event => { if (event.target.matches('select')) chooseAgentOption(event.target); });
+$('#confirm-switch-preset').addEventListener('click', () => {
+  const pending = configSwitch; configSwitch = null;
+  $('#switch-preset-dialog').close();
+  if (pending) saveAgentOption(pending.select, pending.agent, pending.choice);
+});
+// Closing without confirming puts the drop-down back on the agent's current model.
+$('#switch-preset-dialog').addEventListener('close', () => { if (configSwitch) { configSwitch = null; renderAgents(); } });
 $('#config-update-output').addEventListener('click', () => action(() => openLogs(configOutputJob.id)));
 $('#reload-config').addEventListener('click', () => discardConfigThen(loadConfig));
 // Saving needs an idle project, so stopping from the editor also keeps a paused listener off.

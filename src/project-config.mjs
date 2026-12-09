@@ -107,16 +107,40 @@ function scanLines(text) {
   });
 }
 
+const commentedHeader = line => line.top && /^\s*#\s*\[/.test(line.line);
+const blockHeader = line => line.top && /^\s*#\s*Other built-in presets\b/.test(line.line);
+
+// Spar ends the file with a commented block of hints for the presets the two agents do not
+// use, one group per `# preset = "X"` line. It runs to the next table header, real or commented.
+function presetBlock(lines) {
+  const start = lines.findIndex(blockHeader);
+  if (start < 0) return { start: lines.length, groups: [] };
+  let end = lines.findIndex((l, i) => i > start && (l.header || commentedHeader(l)));
+  if (end < 0) end = lines.length;
+  const starts = [];
+  for (let i = start + 1; i < end; i++) {
+    const match = lines[i].top && lines[i].line.match(/^\s*#\s*preset\s*=\s*(.*)$/);
+    const preset = match && stringValue(match[1]);
+    if (typeof preset === 'string') starts.push({ preset, index: i });
+  }
+  return { start, groups: starts.map(({ preset, index }, n) => {
+    const stop = starts[n + 1]?.index ?? end;
+    return { preset, region: { start: index + 1, end: stop, comments: stop } };
+  }) };
+}
+
 // Lines between [agents.NAME] and the next table header. Hint and commented lines stop at a
-// commented table header, so a commented [agents.NAME.fallback] block never counts.
+// commented table header or the preset block, so a commented [agents.NAME.fallback] block or
+// another preset's hints never count.
 function agentRegion(lines, agent) {
   const start = lines.findIndex(l => l.header && l.line.match(/^\s*\[\s*agents\s*\.\s*([A-Za-z0-9_-]+)\s*\]\s*(?:#.*)?$/)?.[1] === agent);
   if (start < 0) return null;
   let end = lines.findIndex((l, i) => i > start && l.header);
   if (end < 0) end = lines.length;
-  let comments = lines.findIndex((l, i) => i > start && i < end && l.top && /^\s*#\s*\[/.test(l.line));
+  let comments = lines.findIndex((l, i) => i > start && i < end && commentedHeader(l));
   if (comments < 0) comments = end;
-  return { start: start + 1, end, comments };
+  const block = lines.findIndex((l, i) => i > start && i < comments && blockHeader(l));
+  return { start: start + 1, end, comments: block < 0 ? comments : block };
 }
 
 function assignments(lines, region, option) {
@@ -138,8 +162,9 @@ function stringValue(rhs) {
 }
 
 // Spar writes "Omit model to use the CLI's own default. One of: a | b | c." directly above
-// each `# model = "a"` line, wrapping long lists onto further comment lines.
-function choices(lines, region, option, current) {
+// each `# model = "a"` line, wrapping long lists onto further comment lines. The value of a
+// commented line counts too, unless only the hint comments can be trusted.
+function choices(lines, region, option, hintsOnly = false) {
   const { active, commented } = assignments(lines, region, option);
   const values = [];
   for (const { index, rhs } of [...active, ...commented].sort((a, b) => a.index - b.index)) {
@@ -151,32 +176,72 @@ function choices(lines, region, option, current) {
     }
     const hint = above.join(' ').match(/.*\bOne of:\s*(.+)$/);
     if (hint) values.push(...hint[1].replace(/\.$/, '').split('|').map(value => value.trim()).filter(Boolean));
-    if (commented.some(c => c.index === index)) { const value = stringValue(rhs); if (value !== undefined) values.push(value); }
+    if (!hintsOnly && commented.some(c => c.index === index)) { const value = stringValue(rhs); if (value !== undefined) values.push(value); }
   }
-  if (typeof current === 'string') values.push(current);
-  return [...new Set(values)];
+  return values;
 }
 
+// Spar's built-in presets. `spar init` writes each agent as [agents.NAME] with preset = "NAME",
+// so the hints in a table named after a preset belong to that preset, even after Deck switches
+// the table to another one.
+const SPAR_PRESETS = new Set(['aider', 'claude', 'codex', 'cursor', 'gemini', 'gemini-agy', 'grok']);
+
+// Models newer than the installed Spar's hints, offered after them. Spar's presets lag the CLIs
+// they wrap, and a model missing from the hints cannot be chosen here. Drop an entry once Spar's
+// own preset lists it.
+const NEWER_MODELS = new Map([['codex', ['gpt-6.2-sol']]]);
+
+// Each agent gets its own preset's models first, then every other preset's in file order, and
+// the efforts of its own preset only. A model belongs to its preset's CLI, so the catalog keeps
+// each preset's hints apart.
 export function readAgents(text) {
-  const unavailable = reason => ({ agents: null, agentsError: `${reason} ${TEXT_EDITOR}` });
+  const unavailable = reason => ({ agents: null, agentsError: `${reason} ${TEXT_EDITOR}`, agentsNote: null });
   let parsed;
   try { parsed = parseToml(text); } catch { return unavailable('The drop-downs need valid TOML.'); }
   const tables = isTable(parsed.agents) ? parsed.agents : {};
   const keys = Object.keys(tables);
   if (keys.length !== 2) return unavailable(`Spar needs exactly two [agents.NAME] tables, and this file has ${keys.length}.`);
-  const lines = scanLines(text), agents = [];
+  const lines = scanLines(text), block = presetBlock(lines), entries = [];
+  const presetNames = new Set([...SPAR_PRESETS, ...block.groups.map(group => group.preset)]);
+  const found = block.groups.map(group => ({ ...group, hintsOnly: false }));
   for (const key of keys) {
     const table = tables[key], region = agentRegion(lines, key);
     if (!isTable(table) || !region) return unavailable(`The drop-downs need agents.${key} written as an [agents.${key}] table.`);
-    for (const option of AGENT_OPTIONS) {
+    for (const option of ['preset', ...AGENT_OPTIONS]) {
       if (table[option] !== undefined && typeof table[option] !== 'string') return unavailable(`agents.${key}.${option} is not text.`);
     }
-    agents.push({
-      key, model: table.model ?? null, effort: table.effort ?? null,
-      models: choices(lines, region, 'model', table.model), efforts: choices(lines, region, 'effort', table.effort),
-    });
+    // A table that names no preset is grouped under its key. A hand-written table whose key is
+    // not a preset keeps its hints with whatever preset it uses, so it is offered no other
+    // preset: after a switch nothing would say which preset its hints belong to.
+    const preset = table.preset ?? key, owner = presetNames.has(key) ? key : preset;
+    entries.push({ key, table, preset, switchable: presetNames.has(key) });
+    // After a switch, a commented value in the table may belong to either preset, so only hints count.
+    found.push({ preset: owner, region, hintsOnly: owner !== preset });
   }
-  return { agents, agentsError: null };
+  const catalog = new Map();
+  const add = preset => catalog.get(preset) ?? catalog.set(preset, { models: [], efforts: [] }).get(preset);
+  for (const { preset, region, hintsOnly } of found.sort((a, b) => a.region.start - b.region.start)) {
+    const entry = add(preset);
+    entry.models.push(...choices(lines, region, 'model', hintsOnly));
+    entry.efforts.push(...choices(lines, region, 'effort', hintsOnly));
+  }
+  for (const { preset } of entries) add(preset);
+  for (const [preset, entry] of catalog) {
+    entry.models = [...new Set([...entry.models, ...(NEWER_MODELS.get(preset) ?? [])])];
+    entry.efforts = [...new Set(entry.efforts)];
+  }
+  // The value set in the file is always offered, under the agent's own preset.
+  const withValue = (values, value) => value === undefined || values.includes(value) ? values : [...values, value];
+  const agents = entries.map(({ key, table, preset, switchable }) => ({
+    key, preset, model: table.model ?? null, effort: table.effort ?? null,
+    models: [
+      { preset, values: withValue(catalog.get(preset).models, table.model) },
+      ...[...catalog].filter(([name, entry]) => switchable && name !== preset && entry.models.length).map(([name, entry]) => ({ preset: name, values: entry.models })),
+    ],
+    efforts: withValue(catalog.get(preset).efforts, table.effort),
+  }));
+  // `spar init --update` writes the block of other presets into a file that lacks it.
+  return { agents, agentsError: null, agentsNote: block.groups.length ? null : 'Update Config adds the models of Spar’s other presets to these lists.' };
 }
 
 export function configState(config) {
@@ -198,20 +263,23 @@ function splitValue(rhs) {
 // JSON string escapes are valid TOML basic-string escapes, except that TOML also requires DEL to be escaped.
 const tomlString = value => JSON.stringify(value).replace(/\x7f/g, '\\u007f');
 
-// Sets one agent's model or effort, or comments it out again for the CLI default, and
-// changes nothing else. The result is parsed and compared with the original, so a layout
-// this cannot edit is refused instead of written.
-export function setAgentOption(text, agent, option, value) {
-  const refuse = () => fail(`Deck cannot change agents.${agent}.${option} in this file safely. ${TEXT_EDITOR}`);
-  const lines = scanLines(text), region = AGENT_OPTIONS.includes(option) ? agentRegion(lines, agent) : null;
-  if (!region) throw refuse();
-  const { active, commented } = assignments(lines, region, option);
-  if (active.length > 1) throw refuse();
-  const [current] = active;
-  if (value === null) {
-    // With no line found, the check below still refuses a key set some other way, such as "model".
-    if (current) lines[current.index].line = `${current.indent}# ${option} = ${current.rhs}`;
-  } else {
+// Sets keys of one agent table in order, each in place, and changes nothing else. The result
+// is parsed and compared with the original, so a layout this cannot edit is refused instead of
+// written. A null value comments the key out again.
+function editAgent(text, agent, changes, refuse) {
+  const lines = scanLines(text);
+  for (const [option, value] of changes) {
+    // Found again for each key, since inserting a line moves the ones after it.
+    const region = agentRegion(lines, agent);
+    if (!region) throw refuse();
+    const { active, commented } = assignments(lines, region, option);
+    if (active.length > 1) throw refuse();
+    const [current] = active;
+    if (value === null) {
+      // With no line found, the check below still refuses a key set some other way, such as "model".
+      if (current) lines[current.index].line = `${current.indent}# ${option} = ${current.rhs}`;
+      continue;
+    }
     const target = current || commented[0];
     const rest = target && splitValue(target.rhs);
     if (rest === null) throw refuse();
@@ -228,12 +296,39 @@ export function setAgentOption(text, agent, option, value) {
   const next = lines.map(l => l.line + (l.cr ? '\r' : '')).join('\n');
   let expected, actual;
   try { expected = parseToml(text); actual = parseToml(next); } catch { throw refuse(); }
-  if (value === null) delete expected.agents[agent][option]; else expected.agents[agent][option] = value;
+  for (const [option, value] of changes) {
+    if (value === null) delete expected.agents[agent][option]; else expected.agents[agent][option] = value;
+  }
   if (!isDeepStrictEqual(actual, expected)) throw refuse();
   return next;
 }
 
-// Applies a drop-down choice to the file on disk. Only values the file itself offers are accepted.
+// Sets one agent's model or effort, or comments it out again for the CLI default.
+export function setAgentOption(text, agent, option, value) {
+  const refuse = () => fail(`Deck cannot change agents.${agent}.${option} in this file safely. ${TEXT_EDITOR}`);
+  if (!AGENT_OPTIONS.includes(option)) throw refuse();
+  return editAgent(text, agent, [[option, value]], refuse);
+}
+
+// Spar applies any other key, such as command or output, on top of the preset, so changing
+// only the preset could leave the agent half one CLI and half another.
+const SWITCH_KEYS = new Set(['preset', 'model', 'effort', 'timeout', 'fallback']);
+
+// Moves an agent to another preset's CLI the way Spar's preset block says to: the table header
+// stays, preset and model change, and effort goes back to the CLI default, since effort values
+// differ between CLIs. The fallback table is left alone.
+export function switchAgentPreset(text, agent, preset, model) {
+  const refuse = () => fail(`Deck cannot switch agents.${agent} to the ${preset} preset in this file safely. ${TEXT_EDITOR}`);
+  let table;
+  try { table = parseToml(text).agents?.[agent]; } catch { throw refuse(); }
+  if (!isTable(table)) throw refuse();
+  const extra = Object.keys(table).filter(key => !SWITCH_KEYS.has(key));
+  if (extra.length) throw fail(`Deck cannot switch agents.${agent} to the ${preset} preset, because the table also sets ${extra.join(', ')}, which Spar applies on top of the preset. ${TEXT_EDITOR}`);
+  return editAgent(text, agent, [['preset', preset], ['model', model], ['effort', null]], refuse);
+}
+
+// Applies a drop-down choice to the file on disk. Only (preset, value) pairs the file itself
+// offers are accepted. A model from another preset's group switches the agent to that preset.
 export function writeAgentOption(root, project, input) {
   const current = readConfig(root, project);
   if (current.revision !== input.revision) throw fail('spar.toml changed on disk. Reload the file, then choose again.', 409);
@@ -242,8 +337,15 @@ export function writeAgentOption(root, project, input) {
   if (!agents) throw fail(agentsError);
   const entry = agents.find(a => a.key === input.agent);
   if (!entry || !AGENT_OPTIONS.includes(input.key)) throw fail('Choose a model or effort for one of this project’s two agents.');
-  const offered = input.key === 'model' ? entry.models : entry.efforts;
-  if (input.value !== null && !offered.includes(input.value)) throw fail(`Choose CLI default or one of the ${input.key} options listed for ${entry.key}.`);
-  const content = setAgentOption(current.content, entry.key, input.key, input.value);
+  let content;
+  if (input.preset === undefined || input.preset === entry.preset) {
+    const offered = input.key === 'model' ? entry.models[0].values : entry.efforts;
+    if (input.value !== null && !offered.includes(input.value)) throw fail(`Choose CLI default or one of the ${input.key} options listed for ${entry.key}.`);
+    content = setAgentOption(current.content, entry.key, input.key, input.value);
+  } else {
+    const group = input.key === 'model' && entry.models.find(g => g.preset === input.preset);
+    if (!group || !group.values.includes(input.value)) throw fail(`To move ${entry.key} to another preset, choose one of the models listed under that preset.`);
+    content = switchAgentPreset(current.content, entry.key, group.preset, input.value);
+  }
   return content === current.content ? current : writeConfig(root, project, { content, revision: current.revision });
 }
