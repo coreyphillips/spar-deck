@@ -211,9 +211,10 @@ export function readAgents(text) {
       if (table[option] !== undefined && typeof table[option] !== 'string') return unavailable(`agents.${key}.${option} is not text.`);
     }
     // A table that names no preset is grouped under its key. A hand-written table whose key is
-    // not a preset keeps its hints with whatever preset it uses.
+    // not a preset keeps its hints with whatever preset it uses, so it is offered no other
+    // preset: after a switch nothing would say which preset its hints belong to.
     const preset = table.preset ?? key, owner = presetNames.has(key) ? key : preset;
-    entries.push({ key, table, preset });
+    entries.push({ key, table, preset, switchable: presetNames.has(key) });
     // After a switch, a commented value in the table may belong to either preset, so only hints count.
     found.push({ preset: owner, region, hintsOnly: owner !== preset });
   }
@@ -231,11 +232,11 @@ export function readAgents(text) {
   }
   // The value set in the file is always offered, under the agent's own preset.
   const withValue = (values, value) => value === undefined || values.includes(value) ? values : [...values, value];
-  const agents = entries.map(({ key, table, preset }) => ({
+  const agents = entries.map(({ key, table, preset, switchable }) => ({
     key, preset, model: table.model ?? null, effort: table.effort ?? null,
     models: [
       { preset, values: withValue(catalog.get(preset).models, table.model) },
-      ...[...catalog].filter(([name, entry]) => name !== preset && entry.models.length).map(([name, entry]) => ({ preset: name, values: entry.models })),
+      ...[...catalog].filter(([name, entry]) => switchable && name !== preset && entry.models.length).map(([name, entry]) => ({ preset: name, values: entry.models })),
     ],
     efforts: withValue(catalog.get(preset).efforts, table.effort),
   }));

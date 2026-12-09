@@ -188,9 +188,13 @@ test('readAgents lists every preset’s models, the agent’s own first, and its
   assert.deepEqual(bare.agents[1].models, [{ preset: 'claude', values: [] }, { preset: 'codex', values: ['gpt-6.2-sol'] }]);
   // Without the block of other presets, the note points to Update Config.
   assert.match(bare.agentsNote, /Update Config adds the models of Spar’s other presets/);
-  // A hand-written table whose key is no preset keeps its hints with the preset it uses.
+  // A hand-written table whose key is no preset keeps its hints with the preset it uses, and is
+  // offered no other preset to switch to.
   const hand = '[agents.a]\npreset = "claude"\n# One of: opus | fable.\n# model = "opus"\n[agents.b]\npreset = "codex"\n';
-  assert.deepEqual(readAgents(hand).agents[0].models[0], { preset: 'claude', values: ['opus', 'fable'] });
+  assert.deepEqual(readAgents(hand).agents[0].models, [{ preset: 'claude', values: ['opus', 'fable'] }]);
+  const renamed = readAgents(INIT.replace('[agents.claude]', '[agents.reviewer]')).agents;
+  assert.deepEqual(renamed[0].models, [CLAUDE]);
+  assert.deepEqual(renamed[1].models, [CURSOR, CLAUDE, CODEX, GEMINI, AGY, GROK]);
   assert.match(readAgents('[agents.a]\npreset = 4\n[agents.b]\n').agentsError, /agents\.a\.preset is not text/);
 });
 

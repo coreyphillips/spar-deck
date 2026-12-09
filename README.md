@@ -181,6 +181,9 @@ agents, labelled with the agent key, such as **claude model** and **codex effort
   the rest of the file are left as they are. Deck refuses the switch when the
   table sets anything besides `preset`, `model`, `effort`, `timeout` and
   `fallback`, such as `command`, since Spar applies those on top of the preset.
+  A table whose key is not a Spar preset name, such as `[agents.reviewer]`, is
+  offered only its current preset's models, since after a switch nothing in the
+  file would say which preset its hints belong to.
   Use **Doctor** afterwards to check that the CLI is installed.
 - When `[loop.effort_schedule]` sets an effort for a kind of call, it wins over the
   agent's effort for that call.
